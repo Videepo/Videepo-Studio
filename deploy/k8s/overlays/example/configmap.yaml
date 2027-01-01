@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: videepo-config
+data:
+  VIDEEPO_DATA_ROOT: "/data/videepo"
+  VIDEEPO_MODELS_DIR: "/data/videepo/models"
+  VIDEEPO_FRONTEND_ORIGIN: "https://videepo.example.com"
+  VIDEEPO_COMFY_URL: "http://192.0.2.10:8189"
+  VIDEEPO_VISION_URL: "http://192.0.2.10:11434"
+  VIDEEPO_GPU_AGENT_URL: "http://192.0.2.10:8190"
+  VIDEEPO_ENABLE_GPU_WORKER: "1"

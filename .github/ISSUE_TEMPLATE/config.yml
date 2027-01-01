@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Quickstart
+    url: https://videepo.com/docs
+    about: Setup guides, ComfyUI model checklists, hardware VRAM tiers, and NLE workflows.
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/Videepo/Videepo-Studio-Studio/security/advisories/new
+    about: Please report security issues privately rather than opening a public issue.
+  - name: Commercial Enterprise Licensing (>$500k/yr)
+    url: https://videepo.com/docs/licensing
+    about: Licensing inquiries for studios and commercial integrations outside AGPLv3.

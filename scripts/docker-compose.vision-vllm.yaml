@@ -1,0 +1,41 @@
+services:
+  videepo-vision-vllm:
+    image: vllm/vllm-openai:latest
+    container_name: videepo-vision-vllm
+    restart: "no"
+    ipc: host
+    ports:
+      - "127.0.0.1:11434:8000"
+    environment:
+      - VLLM_SERVER_DEV_MODE=1
+      - VLLM_USE_V2_MODEL_RUNNER=0
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ${VIDEEPO_VLLM_CACHE_DIR:-../data/cache/vllm}/huggingface:/root/.cache/huggingface
+      - ${VIDEEPO_VLLM_CACHE_DIR:-../data/cache/vllm}/vllm-compile:/root/.cache/vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command:
+      - ${VIDEEPO_VLLM_MODEL_REPO:-RedHatAI/Qwen3-VL-32B-Instruct-NVFP4}
+      - --served-model-name
+      - qwen3-vl-32b-nvfp4
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --max-model-len
+      - "12288"
+      - --max-num-seqs
+      - "4"
+      - --gpu-memory-utilization
+      - "0.32"
+      - --safetensors-load-strategy=prefetch
+      - --enable-prefix-caching
+      - --limit-mm-per-prompt
+      - '{"image": 4}'
+      - --trust-remote-code

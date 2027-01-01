@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (TypeScript, Vitest, Vite Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  backend-security-and-core:
+    name: Backend Core & Security Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements-k3s.txt
+      - name: Install FFmpeg & Lean Runtime Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-k3s.txt pytest
+          python -m pip uninstall -y opencv-python opencv-python-headless >/dev/null 2>&1 || true
+          python -m pip install --no-deps "opencv-python-headless>=4.10.0"
+      - name: Run Security & Core Harness Suite
+        env:
+          PYTHONPATH: "..:."
+        run: |
+          python -m pytest tests/test_security_hardening.py tests/test_anchor_sheet_binding.py tests/test_dual_anchor_workflows.py tests/test_minimax_h3.py tests/test_playbook_auditor.py tests/test_pose_router.py tests/test_object_masking.py tests/test_multi_style.py tests/test_style_shift.py -q
+          python -c "from pathlib import Path; bad = [f for f in ('requirements.txt', 'requirements-k3s.txt') if 'color-matcher' in Path(f).read_text()]; assert not bad, f'Disallowed dependency in {bad}'"

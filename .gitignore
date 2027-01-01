@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+backend/.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Builds & runtime data
+frontend/dist/
+site/dist/
+site/.astro/
+*.tsbuildinfo
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / IDE / Secrets & Archives
+.DS_Store
+Thumbs.db
+.vscode/
+.pytest_cache/
+*.vbs
+.env
+.env.*
+*.crt
+*.key
+*.pem
+*.token
+*.tar
+*.tar.gz
+*.mp4
+!site/public/media/*.mp4
+*.mkv
+*.safetensors

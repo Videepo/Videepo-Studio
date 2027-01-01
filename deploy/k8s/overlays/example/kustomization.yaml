@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: videepo
+resources:
+  - ../../base
+  - configmap.yaml
+  - media-pvc.yaml
+images:
+  - name: ghcr.io/videepo/videepo
+    newTag: v0.9.21
