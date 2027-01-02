@@ -30,8 +30,11 @@ import type {
   StudioSettingsResponse,
   StyleProfile,
   StyleShiftBeat,
+  StyleShiftBlockingMode,
+  StyleShiftPropShape,
   StyleShiftScope,
   StyleShiftTransition,
+  SystemDoctorReport,
   SystemHealth,
   VfxCapabilities,
   VfxShotContract,
@@ -117,7 +120,15 @@ export const mediaUrl = {
 
 export const api = {
   getHealth: () => req<SystemHealth>('/system/health'),
+  getSystemDoctor: (tierOverride?: string) =>
+    req<SystemDoctorReport>(
+      tierOverride && tierOverride !== 'auto'
+        ? `/system/doctor?tier_override=${encodeURIComponent(tierOverride)}`
+        : '/system/doctor',
+    ),
   freeSystemVram: () => req<SystemHealth>('/system/free-vram', { method: 'POST' }),
+  wakeSystemVision: () => req<{ ok: boolean; action: string; health: SystemHealth }>('/system/vision/wake', { method: 'POST' }),
+  sleepSystemVision: () => req<{ ok: boolean; health: SystemHealth }>('/system/vision/sleep', { method: 'POST' }),
 
   // Projects
   listProjects: () => req<Project[]>('/projects'),
@@ -2044,6 +2055,9 @@ export const api = {
       replacement_character_form_id?: string | null
       auto_clean_plate?: boolean
       clean_plate_dilate_px?: number
+      blocking_mode?: StyleShiftBlockingMode
+      occluder_mask_prompt?: string | null
+      prop_shape?: StyleShiftPropShape
       mask_source?: 'base_render' | 'source_clip' | 'composite'
       threshold?: number
       feather_px?: number

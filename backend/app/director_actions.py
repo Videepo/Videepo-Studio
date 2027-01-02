@@ -188,6 +188,9 @@ class _Card(_Fields):
     replacement_character_form_id: str | None = None
     auto_clean_plate: bool | None = None
     clean_plate_dilate_px: int | None = Field(None, ge=4, le=48)
+    blocking_mode: Literal['auto', 'blender_3d', 'motion_guide_2d'] | None = None
+    occluder_mask_prompt: str | None = None
+    prop_shape: Literal['auto', 'wheel', 'box', 'cylinder'] | None = None
     shift_track: Literal['G2', 'G3', 'G4'] | None = None
     shift_output_target: Literal['layer', 'video_take'] | None = None
     shift_transition: Literal['hard_cut', 'flash_pop', 'ripple_wipe'] | None = None
@@ -668,6 +671,11 @@ def normalize_card(conn, project_id: str, default_id: str | None, raw: dict) -> 
             )
             action['auto_clean_plate'] = True if card.auto_clean_plate is None else bool(card.auto_clean_plate)
             action['clean_plate_dilate_px'] = 16 if card.clean_plate_dilate_px is None else int(card.clean_plate_dilate_px)
+            action['blocking_mode'] = card.blocking_mode or 'auto'
+            if card.occluder_mask_prompt:
+                action['occluder_mask_prompt'] = card.occluder_mask_prompt.strip()
+            if card.prop_shape:
+                action['prop_shape'] = card.prop_shape
         action['patch'] = {}
         return action
 
@@ -679,6 +687,9 @@ def normalize_card(conn, project_id: str, default_id: str | None, raw: dict) -> 
         or card.replacement_character_form_id is not None
         or card.auto_clean_plate is not None
         or card.clean_plate_dilate_px is not None
+        or card.blocking_mode is not None
+        or card.occluder_mask_prompt is not None
+        or card.prop_shape is not None
         or card.shift_track is not None
         or card.shift_output_target is not None
         or card.shift_transition is not None

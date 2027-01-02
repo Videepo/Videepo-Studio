@@ -460,7 +460,7 @@ def synthesize_grounded_prompts(
                 "creatures, buildings, structures, or vehicles."
             )
         neg = (
-            "person, human, warrior, soldier, character, creature, monster, figure, statue, "
+            "person, human, knight, warrior, soldier, character, creature, monster, figure, statue, "
             "building, city, road, vehicle, added objects, "
             + default_style_neg
         )
@@ -576,7 +576,7 @@ def synthesize_grounded_prompts(
                 "STRICT CLOSE-UP / PARTIAL-BODY CROP LOCK: Keep the exact tight camera zoom, "
                 "crop boundaries, and facing angle of image 1 — do NOT zoom out, turn the character "
                 "around, or draw lower body, waist, legs, or feet. Use the character reference ONLY "
-                "for visible helmet, face, and upper-armor surface materials and colors. "
+                "for visible head, face, headwear, and upper-body surface materials and colors. "
             )
             trimmed_sheets: List[Dict[str, Any]] = []
             for sh in accepted_sheets:
@@ -680,7 +680,7 @@ def synthesize_grounded_video_prompts(
             "Keep the landscape strictly empty throughout the entire clip—do NOT introduce any characters, people, figures, or vehicles."
         )
         neg = (
-            "person, human, character entering frame, animal, monster, statue, building, vehicle, morphing, flickering, "
+            "person, human, knight, character entering frame, animal, monster, statue, building, vehicle, morphing, flickering, "
             + default_video_neg
         )
         return pos, neg, advisory
@@ -856,6 +856,8 @@ class VisionClient:
     sharing with ComfyUI on the RTX Pro 6000.
     """
 
+    _OLLAMA_CACHE: Dict[str, bool] = {}
+
     def __init__(
         self,
         base_url: str = config.DEFAULT_VISION_URL,
@@ -864,6 +866,108 @@ class VisionClient:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._served_model: Optional[str] = None
+
+    async def _is_ollama_endpoint(self, client: httpx.AsyncClient) -> bool:
+        """Detect Ollama backend via GET /api/tags (cached per base_url)."""
+        if self.base_url in VisionClient._OLLAMA_CACHE:
+            return VisionClient._OLLAMA_CACHE[self.base_url]
+        try:
+            resp = await client.get(f"{self.base_url}/api/tags", timeout=2.0)
+            is_ol = resp.status_code == 200 and isinstance(resp.json(), dict) and "models" in resp.json()
+            VisionClient._OLLAMA_CACHE[self.base_url] = is_ol
+            return is_ol
+        except Exception:
+            return False
+
+    async def _chat_json_request(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        served_model: str,
+        system_prompt: Optional[str] = None,
+        user_text: str,
+        user_parts_oai: List[Dict[str, Any]],
+        images_b64: List[str],
+        temperature: float = 0.1,
+        max_tokens: int = 1536,
+        keep_alive: str | int = "3m",
+        error_prefix: str = "Vision API",
+    ) -> str:
+        """
+        Unified JSON chat completion helper supporting both:
+          - Ollama (`/api/chat` with `think: false`, `num_ctx: 12288`, `num_predict >= 4096` so
+            Qwen3 thinking models never exhaust the token budget before emitting JSON, and explicit `keep_alive`)
+          - vLLM / OpenAI-compatible (`/v1/chat/completions` preserving prefix-caching layout)
+        """
+        if await self._is_ollama_endpoint(client):
+            ol_msgs: List[Dict[str, Any]] = []
+            if system_prompt:
+                ol_msgs.append({"role": "system", "content": system_prompt})
+            ol_user: Dict[str, Any] = {"role": "user", "content": user_text}
+            if images_b64:
+                ol_user["images"] = images_b64
+            ol_msgs.append(ol_user)
+            # Qwen3-VL on Ollama uses `qwen3-vl-thinking` which ignores `think: false` and can
+            # burn 1,500-4,000 thinking tokens (plus spill to CPU at num_ctx=12288 on 12GB GPUs).
+            # Closing `<think>` and prefilling `{` drops latency from 240s timeouts to ~6-10s
+            # while keeping KV cache inside 12GB VRAM (`num_ctx=8192`).
+            ol_temp = max(float(temperature), 0.15)
+            is_qwen3_ol = "qwen3" in (served_model or "").lower()
+            if is_qwen3_ol:
+                ol_msgs.append({"role": "assistant", "content": "<think>\n</think>\n{"})
+                ol_payload: Dict[str, Any] = {
+                    "model": served_model,
+                    "stream": False,
+                    "keep_alive": keep_alive,
+                    "options": {
+                        "temperature": ol_temp,
+                        "repeat_penalty": 1.05,
+                        "num_ctx": 8192,
+                        "num_predict": max(int(max_tokens), 1024),
+                    },
+                    "messages": ol_msgs,
+                }
+            else:
+                ol_payload = {
+                    "model": served_model,
+                    "stream": False,
+                    "think": False,
+                    "format": "json",
+                    "keep_alive": keep_alive,
+                    "options": {
+                        "temperature": ol_temp,
+                        "repeat_penalty": 1.05,
+                        "num_ctx": 8192,
+                        "num_predict": max(int(max_tokens), 2048),
+                    },
+                    "messages": ol_msgs,
+                }
+            resp = await client.post(f"{self.base_url}/api/chat", json=ol_payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"{error_prefix} (Ollama) HTTP {resp.status_code}: {resp.text[:400]}")
+            data = resp.json()
+            raw_content = ((data.get("message") or {}).get("content")) or ""
+            if is_qwen3_ol and raw_content and not raw_content.lstrip().startswith("{"):
+                raw_content = "{" + raw_content
+            return raw_content
+
+        oai_msgs: List[Dict[str, Any]] = []
+        if system_prompt:
+            oai_msgs.append({"role": "system", "content": system_prompt})
+        oai_msgs.append({"role": "user", "content": user_parts_oai})
+        oai_payload: Dict[str, Any] = {
+            "model": served_model,
+            "temperature": float(temperature),
+            "max_tokens": int(max_tokens),
+            "response_format": {"type": "json_object"},
+            "messages": oai_msgs,
+        }
+        resp = await client.post(f"{self.base_url}/v1/chat/completions", json=oai_payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{error_prefix} HTTP {resp.status_code}: {resp.text[:400]}")
+        data = resp.json()
+        choices = data.get("choices") or []
+        return (((choices[0].get("message") or {}).get("content")) if choices else "") or ""
 
     async def _resolve_served_model(self, client: httpx.AsyncClient) -> str:
         """Resolve the served vLLM model id via OpenAI-compatible GET /v1/models."""
@@ -924,11 +1028,23 @@ class VisionClient:
                     models = [m.get("id") for m in (data.get("data") or []) if m.get("id")]
                     self._served_model = self.model if self.model in models else (models[0] if models else self.model)
                     info["online"] = True
-                    info["provider"] = "vllm"
+                    is_ollama = await self._is_ollama_endpoint(client)
+                    info["provider"] = "ollama" if is_ollama else "vllm"
                     info["available_models"] = models
                     info["served_model"] = self._served_model
                     info["model_ready"] = bool(models)
                     info.pop("error", None)
+                    if is_ollama:
+                        info["sleep_mode_supported"] = True
+                        loaded_now = False
+                        try:
+                            ps = await client.get(f"{self.base_url}/api/ps", timeout=2.0)
+                            if ps.status_code == 200:
+                                loaded_now = bool((ps.json() or {}).get("models"))
+                        except Exception:
+                            pass
+                        info["sleeping"] = not loaded_now
+                        return info
                     try:
                         sresp = await client.get(f"{self.base_url}/is_sleeping", timeout=2.0)
                         if sresp.status_code == 200:
@@ -957,17 +1073,51 @@ class VisionClient:
             info["sleeping"] = True
             info.pop("error", None)
             return info
+        if cstate == "running":
+            info["provider"] = "vllm"
+            info["starting"] = True
+            info["sleep_mode_supported"] = True
+            info["sleeping"] = False
+            return info
+
+        # Remote K3s -> Windows GPU Agent container-state fallback (when local Docker CLI is unavailable)
+        from . import gpu_agent_client
+
+        if cstate is None and gpu_agent_client.is_configured():
+            r_vis = await asyncio.to_thread(gpu_agent_client.get_remote_vision_status_sync)
+            if isinstance(r_vis, dict) and r_vis.get("available"):
+                info["provider"] = "vllm"
+                info["remote_gpu_agent"] = True
+                info["sleep_mode_supported"] = True
+                r_state = str(r_vis.get("container_state") or "").lower()
+                if r_state in ("exited", "created"):
+                    info["online"] = True
+                    info["available_models"] = [config.DEFAULT_VISION_MODEL]
+                    info["served_model"] = config.DEFAULT_VISION_MODEL
+                    info["model_ready"] = True
+                    info["sleeping"] = True
+                    info.pop("error", None)
+                    return info
+                if r_vis.get("starting") or r_state == "running":
+                    info["online"] = False
+                    info["starting"] = True
+                    info["sleeping"] = False
+                    info.pop("error", None)
+                    return info
 
         return info
 
     async def ensure_awake(self) -> bool:
         """
-        Ensure vLLM is awake and serving before vision inference:
-        - Native Linux sleep mode: POST /wake_up
+        Ensure Vision server is ready before inference:
+        - Ollama: always lazy-loads cleanly on demand (returns True immediately without calling /wake_up)
+        - Native vLLM sleep mode (Linux): POST /wake_up
         - Windows WSL2 container-park mode: `docker start videepo-vision-vllm` + poll /v1/models
         """
         try:
             async with httpx.AsyncClient(timeout=90.0) as client:
+                if await self._is_ollama_endpoint(client):
+                    return True
                 try:
                     sresp = await client.get(f"{self.base_url}/is_sleeping", timeout=3.0)
                     if sresp.status_code == 200:
@@ -977,16 +1127,31 @@ class VisionClient:
                         return True
                 except Exception:
                     pass
-                # Check if managed vLLM container is parked (exited) and needs starting
+                # Check if managed vLLM container is parked (exited) or starting locally or via GPU Agent
                 cstate = await asyncio.to_thread(self._docker_container_state)
-                if cstate == "exited":
+                need_poll = False
+                if cstate in ("exited", "created"):
                     await asyncio.to_thread(
                         subprocess.run,
                         ["docker", "start", config.VLLM_VISION_CONTAINER],
                         capture_output=True,
                         timeout=30,
                     )
-                    deadline = time.monotonic() + 300.0
+                    need_poll = True
+                elif cstate == "running":
+                    need_poll = True
+                elif cstate is None:
+                    from . import gpu_agent_client
+
+                    if gpu_agent_client.is_configured():
+                        r_wake = await asyncio.to_thread(gpu_agent_client.wake_remote_vision_sync, 0.0)
+                        if isinstance(r_wake, dict) and r_wake.get("ok"):
+                            if r_wake.get("ready"):
+                                return True
+                            need_poll = True
+
+                if need_poll:
+                    deadline = time.monotonic() + 360.0
                     while time.monotonic() < deadline:
                         try:
                             r = await client.get(f"{self.base_url}/v1/models", timeout=3.0)
@@ -1003,14 +1168,139 @@ class VisionClient:
         except Exception:
             return False
 
+    async def ensure_ready_for_inference(
+        self,
+        comfy_url: str = "",
+        *,
+        exclusive_gpu: bool = False,
+        check_comfy_idle: bool = True,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """
+        Provider-agnostic Vision readiness & GPU handoff helper supporting BOTH Ollama and vLLM:
+          - Verifies Vision endpoint is reachable via `check_health()` (auto-detects `ollama` vs `vllm`).
+          - When ComfyUI shares the GPU (`exclusive_gpu=True` or vLLM is sleeping):
+            - If `check_comfy_idle=True`, refuses to interrupt an active ComfyUI render.
+            - Releases ComfyUI VRAM (`POST /free`) cleanly before Vision runs.
+          - For vLLM: wakes sleeping server via `ensure_awake()` (`/wake_up` or container start).
+          - For Ollama: never calls `/wake_up`; Ollama auto-loads the model on the `/api/chat` call.
+        Returns `(ready, health_dict)`.
+        """
+        health = await self.check_health()
+        if not health.get("online"):
+            return False, health
+
+        provider = str(health.get("provider") or "vllm")
+        eff_comfy = (comfy_url or "").rstrip("/")
+        need_comfy_free = bool(eff_comfy and (exclusive_gpu or health.get("sleeping")))
+
+        if need_comfy_free:
+            if check_comfy_idle:
+                comfy_busy = False
+                try:
+                    async with httpx.AsyncClient(timeout=3.0) as c:
+                        qr = await c.get(f"{eff_comfy}/queue")
+                        if qr.status_code == 200:
+                            qd = qr.json()
+                            comfy_busy = bool(qd.get("queue_running") or qd.get("queue_pending"))
+                except Exception:
+                    comfy_busy = False
+                if comfy_busy:
+                    return False, {**health, "busy_reason": "comfyui_busy"}
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as c:
+                    await c.post(f"{eff_comfy}/free", json={"unload_models": True, "free_memory": True})
+                await asyncio.sleep(0.5)
+            except Exception:
+                pass
+
+        if provider != "ollama" and health.get("sleeping"):
+            woke = await self.ensure_awake()
+            if not woke:
+                return False, {**health, "busy_reason": "vllm_wake_failed"}
+            health = await self.check_health()
+            if health.get("sleeping"):
+                return False, {**health, "busy_reason": "vllm_still_sleeping"}
+
+        return True, health
+
+    async def chat_json(
+        self,
+        *,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        image_paths: Optional[List[Path]] = None,
+        images_b64: Optional[List[str]] = None,
+        max_dim: int = 896,
+        quality: int = 86,
+        temperature: float = 0.1,
+        max_tokens: int = 1024,
+        keep_alive: str | int = "2m",
+        timeout_sec: float = 120.0,
+        error_prefix: str = "Vision API",
+    ) -> Dict[str, Any]:
+        """
+        Provider-agnostic JSON vision completion supporting BOTH Ollama (`/api/chat`)
+        and vLLM / OpenAI-compatible (`/v1/chat/completions`) endpoints.
+        """
+        encoded: List[str] = list(images_b64 or [])
+        for img_p in (image_paths or []):
+            if img_p and Path(img_p).is_file():
+                encoded.append(await asyncio.to_thread(_encode_image_b64, Path(img_p), max_dim, quality))
+
+        user_parts_oai: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for b64 in encoded:
+            user_parts_oai.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=15.0)) as client:
+            served_model = await self._resolve_served_model(client)
+            raw = await self._chat_json_request(
+                client,
+                served_model=served_model,
+                system_prompt=system_prompt,
+                user_text=prompt,
+                user_parts_oai=user_parts_oai,
+                images_b64=encoded,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                keep_alive=keep_alive,
+                error_prefix=error_prefix,
+            )
+        return _extract_json_object(raw)
+
     async def unload_vram(self) -> None:
         """
-        Release vLLM GPU VRAM back to ComfyUI / LoRA trainers:
+        Release Vision GPU VRAM back to ComfyUI / LoRA trainers:
+        - Ollama: POST /api/generate {"model": ..., "keep_alive": 0} for all loaded models (instant 0 MB VRAM!)
         - Native vLLM sleep (Linux): POST /sleep?level=1
         - Windows WSL2 fallback when cuMem sleep is unavailable: `docker stop videepo-vision-vllm` (0 MB VRAM!)
         """
         try:
             async with httpx.AsyncClient(timeout=45.0) as client:
+                if await self._is_ollama_endpoint(client):
+                    loaded_names: List[str] = []
+                    try:
+                        ps = await client.get(f"{self.base_url}/api/ps", timeout=3.0)
+                        if ps.status_code == 200:
+                            for m in ((ps.json() or {}).get("models") or []):
+                                mn = m.get("name") or m.get("model")
+                                if mn and mn not in loaded_names:
+                                    loaded_names.append(str(mn))
+                    except Exception:
+                        pass
+                    if self._served_model and self._served_model not in loaded_names:
+                        loaded_names.append(self._served_model)
+                    elif self.model and self.model not in loaded_names:
+                        loaded_names.append(self.model)
+                    for mname in loaded_names:
+                        try:
+                            await client.post(
+                                f"{self.base_url}/api/generate",
+                                json={"model": mname, "keep_alive": 0},
+                                timeout=15.0,
+                            )
+                        except Exception:
+                            pass
+                    return
                 slept = False
                 # On Windows Docker Desktop (WSL2), CUDA cuMem sleep is unavailable and /sleep
                 # can return 200 OK without actually releasing GPU VRAM; stop our managed container cleanly.
@@ -1037,6 +1327,11 @@ class VisionClient:
                             capture_output=True,
                             timeout=30,
                         )
+                    elif cstate is None:
+                        from . import gpu_agent_client
+
+                        if gpu_agent_client.is_configured():
+                            await asyncio.to_thread(gpu_agent_client.sleep_remote_vision_sync)
         except Exception:
             pass
 
@@ -1131,7 +1426,7 @@ Rules:
    - "empty_environment": empty landscape, grass field, desert plateau, cliffs, sky, water, interior with NO characters or vehicles.
    - "space_or_fx": deep space, starfield, wormhole/portal, energy blast, explosion, abstract VFX (with or without starship, NO characters).
    - "vehicle_or_ship": shot focused primarily on a spaceship, pod, or vehicle with NO characters.
-   - "character_shot": one or more characters/robots/beasts are visibly present in TARGET SOURCE KEYFRAME (even if small in the distance).
+   - "character_shot": one or more characters/creatures are visibly present in TARGET SOURCE KEYFRAME (even if small in the distance).
    - "fade_or_dark": mostly solid black/near-black transition frame.
 2. Write `scene_description` as a strictly literal 1-2 sentence description of ONLY what is visibly present in TARGET SOURCE KEYFRAME (mention subject scale and screen position, or explicitly state "Empty landscape with no characters present").
 3. For `matched_characters`, ONLY include registered sheets/forms from the catalog that are ACTUALLY visible in TARGET SOURCE KEYFRAME. Return the exact integer `sheet_num` (1, 2, ...) and exact `sheet_name` from the catalog (matching both the number and name), realistic `confidence` (0.0-1.0), `detected_angle` (one of "front", "three_quarter", "side", "back", "closeup"), tight `bbox_2d` as `[x1, y1, x2, y2]` in 0-1000 normalized image coordinates around THAT specific character in TARGET SOURCE KEYFRAME, and concise visual `reason`. Max 6 characters (ordered largest/foreground first); `[]` if none visible.
@@ -1168,22 +1463,20 @@ Respond with ONLY valid JSON matching this exact schema:
                 if fs_b64:
                     user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fs_b64}"}})
 
-                oai_payload: Dict[str, Any] = {
-                    "model": served_model,
-                    "temperature": 0.1,
-                    "max_tokens": 1536,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system_rules},
-                        {"role": "user", "content": user_parts},
-                    ],
-                }
-                resp = await client.post(f"{self.base_url}/v1/chat/completions", json=oai_payload)
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"Vision vLLM API HTTP {resp.status_code}: {resp.text[:400]}")
-                data = resp.json()
-                choices = data.get("choices") or []
-                content = (((choices[0].get("message") or {}).get("content")) if choices else "") or ""
+                ol_imgs = [x for x in (contact_b64, kf_b64, fs_b64) if x]
+                ol_user_text = f"Registered Project Character/Style Sheets:\n{catalog_text}\n\n{dynamic_text}"
+                content = await self._chat_json_request(
+                    client,
+                    served_model=served_model,
+                    system_prompt=system_rules,
+                    user_text=ol_user_text,
+                    user_parts_oai=user_parts,
+                    images_b64=ol_imgs,
+                    temperature=0.1,
+                    max_tokens=1536,
+                    keep_alive=keep_alive,
+                    error_prefix="Vision vLLM API",
+                )
 
         parsed = _extract_json_object(content)
 
@@ -1297,28 +1590,20 @@ Respond with ONLY valid JSON matching this exact schema:
         try:
             async with httpx.AsyncClient(timeout=180.0) as client:
                 served_model = await self._resolve_served_model(client)
-                resp = await client.post(
-                    f"{self.base_url}/v1/chat/completions",
-                    json={
-                        "model": served_model,
-                        "temperature": 0.0,
-                        "max_tokens": 384,
-                        "response_format": {"type": "json_object"},
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": prompt},
-                                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-                                ],
-                            }
-                        ],
-                    },
+                txt = await self._chat_json_request(
+                    client,
+                    served_model=served_model,
+                    user_text=prompt,
+                    user_parts_oai=[
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
+                    ],
+                    images_b64=[img_b64],
+                    temperature=0.0,
+                    max_tokens=384,
+                    keep_alive="2m",
+                    error_prefix="Vision SoM API",
                 )
-                if resp.status_code >= 400:
-                    return {}
-                data = resp.json()
-                txt = ((((data.get("choices") or [{}])[0]).get("message") or {}).get("content")) or ""
                 parsed = _extract_json_object(txt)
         except Exception:
             return {}
@@ -1439,27 +1724,20 @@ Respond with ONLY valid JSON matching this exact schema:
         img_b64 = _encode_image_b64(keyframe_path, max_dim=1024, quality=92)
         async with httpx.AsyncClient(timeout=180.0) as client:
             served_model = await self._resolve_served_model(client)
-            oai_payload: Dict[str, Any] = {
-                "model": served_model,
-                "temperature": 0.0,
-                "max_tokens": 512,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-                        ],
-                    }
+            content = await self._chat_json_request(
+                client,
+                served_model=served_model,
+                user_text=prompt,
+                user_parts_oai=[
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
                 ],
-            }
-            resp = await client.post(f"{self.base_url}/v1/chat/completions", json=oai_payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Vision locate-boxes vLLM API HTTP {resp.status_code}: {resp.text[:300]}")
-            data = resp.json()
-            choices = data.get("choices") or []
-            content = (((choices[0].get("message") or {}).get("content")) if choices else "") or ""
+                images_b64=[img_b64],
+                temperature=0.0,
+                max_tokens=512,
+                keep_alive=keep_alive,
+                error_prefix="Vision locate-boxes vLLM API",
+            )
 
         parsed = _extract_json_object(content)
         valid_ids = {str(t["id"]) for t in remaining_targets}
@@ -1518,34 +1796,27 @@ Respond with ONLY valid JSON matching this exact schema:
                         'Respond with ONLY valid JSON:\n{"bbox_2d": [x1, y1, x2, y2]}'
                     )
                     try:
-                        r_single = await client.post(
-                            f"{self.base_url}/v1/chat/completions",
-                            json={
-                                "model": served_model,
-                                "temperature": 0.0,
-                                "max_tokens": 220,
-                                "response_format": {"type": "json_object"},
-                                "messages": [
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {"type": "text", "text": single_prompt},
-                                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-                                        ],
-                                    }
-                                ],
-                            },
+                        s_txt = await self._chat_json_request(
+                            client,
+                            served_model=served_model,
+                            user_text=single_prompt,
+                            user_parts_oai=[
+                                {"type": "text", "text": single_prompt},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
+                            ],
+                            images_b64=[img_b64],
+                            temperature=0.0,
+                            max_tokens=220,
+                            keep_alive=keep_alive,
+                            error_prefix="Vision single-box API",
                         )
-                        if r_single.status_code < 400:
-                            s_data = r_single.json()
-                            s_txt = ((((s_data.get("choices") or [{}])[0]).get("message") or {}).get("content")) or ""
-                            s_parsed = _extract_json_object(s_txt)
-                            new_box = sanitize_bbox_2d(s_parsed.get("bbox_2d") or s_parsed.get("bbox"))
-                            if new_box and not is_low_detail_background_crop(keyframe_path, new_box):
-                                out[sid] = new_box
-                                claimed_boxes.append((sid, new_box))
-                            elif sid in empty_bg_ids and not new_box:
-                                out[sid] = None
+                        s_parsed = _extract_json_object(s_txt)
+                        new_box = sanitize_bbox_2d(s_parsed.get("bbox_2d") or s_parsed.get("bbox"))
+                        if new_box and not is_low_detail_background_crop(keyframe_path, new_box):
+                            out[sid] = new_box
+                            claimed_boxes.append((sid, new_box))
+                        elif sid in empty_bg_ids and not new_box:
+                            out[sid] = None
                     except Exception:
                         pass
         return out

@@ -99,11 +99,14 @@ flowchart LR
 
 ## Hardware & VRAM Tiers
 
+Videepo automatically probes your GPU (via ComfyUI `/system_stats` or `nvidia-smi`) and tailors ComfyUI launch flags, wave batching, model quantization, and Vision VLM handoffs across four classes:
+
 | Tier | Local GPU VRAM | Recommended Operating Profile |
 | :--- | :--- | :--- |
-| **Tier 1 — Enthusiast** | **16 GB VRAM** | Sequential wave batching (`FLUX.2` / `Qwen-Edit` quantized → `/free` flush → `LTX-2.3` / `Wan 2.2` quantized); CPU `faster-whisper` & ONNX `TransNetV2`; optional cloud Frontier VLM Director. |
-| **Tier 2 — Prosumer Studio** | **24 GB VRAM** | Full local `FLUX.2 [dev]`, `LTX-2.3 22B`, `Wan 2.2 VACE 14B`, `MiniMax H3`, `SAM 3.1`, and `SeedVR2` with automatic VRAM handoff between keyframe and video waves. |
-| **Tier 3 — Workstation / Split Node** | **32 GB – 48 GB+ VRAM** | Warm dual-model residency (`FLUX+LTX Warm`), local `Qwen3-VL 32B NVFP4` Vision Director container (`scripts/manage-vllm-vision.ps1`), and local `ai-toolkit` / `musubi-tuner` LoRA distillation. |
+| **Tier S — Workstation** | **64 – 96+ GB VRAM** | Dual-warm residency (`FLUX+LTX Warm`), FP8/NVFP4 native (`FLUX.2 [dev]`, `MiniMax H3`, `LTX-2.3 22B`), always-ready local `Qwen3-VL 32B NVFP4` vLLM container (`--gpu-memory-utilization 0.32`), and local `ai-toolkit` / `musubi-tuner` LoRA training. |
+| **Tier A — Enthusiast** | **24 – 48 GB VRAM** | Wave-batched FP8 (`FLUX.2 [dev]`, `LTX-2.3 22B`, `Wan 2.2 VACE 14B`, `SAM 3.1`, `SeedVR2`) with automatic `/free` + Ollama `keep_alive: 0` VRAM handoff between phases. |
+| **Tier B — Consumer GPU** | **10 – 16 GB VRAM** | Single-lane Wave-Batched GGUF (`--reserve-vram 2.5 --disable-cuda-malloc`, `ComfyUI-GGUF`, `FLUX.2 Klein 9B` Q6_K, `LTX-2.3` Q3_K_M + Tiled VAE, `Qwen-Image-Edit` Q3_K_M, Ollama `qwen3-vl:8b`) plus CPU `faster-whisper` & ONNX `TransNetV2`. |
+| **Tier C — Zero-GPU / Laptop** | **0 GB Local VRAM** | Routes diffusion slots to optional Frontier/Cloud APIs or a remote LAN ComfyUI while NLE editing, proxy scrubbing, and CPU Flow-VFX run locally. |
 
 ---
 
@@ -111,35 +114,42 @@ flowchart LR
 
 ### Prerequisites
 - **Python 3.12+**, **Node.js 22+**, and **FFmpeg** on your system `PATH`
-- A running **ComfyUI** instance (`http://127.0.0.1:8189` by default; configurable via `VIDEEPO_COMFY_URL`)
+- A running **ComfyUI** instance (`http://127.0.0.1:8189` by default; configurable via `.env`)
 
-### 1. One-Time Setup (Windows PowerShell)
+### 1. One-Command Turnkey Setup (Windows or Linux)
 
-```powershell
-git clone https://github.com/Videepo/Videepo-Studio
-cd videepo
-
-# Backend virtual environment
-python -m venv backend\.venv
-.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-
-# Frontend dependencies
-cd frontend
-npm ci
-cd ..
-```
-
-### 2. Launch Videepo Studio
+The setup script creates the virtual environment, installs dependencies, detects your GPU VRAM tier (`Tier S / A / B / C`), writes a portable `.env`, and generates tier-tuned ComfyUI, Vision VLM, Custom-Node, and Model Manifest helpers in `data/generated/`:
 
 ```powershell
-.\start-videepo.ps1
+# Windows PowerShell
+git clone https://github.com/Videepo/Videepo-Studio.git
+cd Videepo-Studio
+.\scripts\setup-videepo.ps1                    # Add -WithBlender for 3D IK + Holdout, -DownloadModels for weights
 ```
 
-Open **`http://127.0.0.1:5178`** in your browser (FastAPI interactive OpenAPI docs are served at `http://127.0.0.1:8788/docs`).
+```bash
+# Linux / macOS
+git clone https://github.com/Videepo/Videepo-Studio.git
+cd Videepo-Studio
+./scripts/setup-videepo.sh                     # Add --with-blender and/or --download-models
+```
+
+### 2. Run GPU Doctor & Launch Videepo Studio
+
+```powershell
+# Inspect 10-gate GPU, VRAM flag, custom-node, model, Vision VLM & Blender readiness anytime:
+cd backend; .\.venv\Scripts\python.exe -m app.doctor; cd ..
+
+# Launch Backend (127.0.0.1:8788) + Frontend (127.0.0.1:5178):
+.\start-videepo.ps1                            # Linux: ./start-videepo.sh
+```
+
+Open **`http://127.0.0.1:5178`** in your browser and inspect **Studio Settings → 4. GPU Doctor** for live copy-paste remediation commands (FastAPI interactive OpenAPI docs are served at `http://127.0.0.1:8788/docs`).
 
 ### 3. Container / Split Control-Plane + GPU Worker Mode
-Videepo also supports running a lightweight stateless Linux/Kubernetes web control plane backed by PostgreSQL 16 while delegating heavy diffusion and LoRA jobs to a dedicated GPU host running `start-gpu-agent.ps1`:
+Videepo also supports running a lightweight stateless Linux/Kubernetes web control plane backed by PostgreSQL 16 while delegating diffusion, LoRA training, Vision VLM wake/sleep, and Headless Blender 3D IK + Holdout blocking to a dedicated GPU host (`.\scripts\setup-videepo.ps1 -Mode gpu-agent -WithBlender` + `.\start-gpu-agent.ps1` / `./start-gpu-agent.sh`):
 - Container build: [`Dockerfile`](./Dockerfile)
+- Portable environment template: [`.env.example`](./.env.example)
 - Kubernetes & remote GPU firewall runbook: [`deploy/k8s/README.md`](./deploy/k8s/README.md)
 
 ---

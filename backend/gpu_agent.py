@@ -4,18 +4,21 @@ import hmac
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+import httpx
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from app import config, creator_quality, hardware_scheduler, lora_trainer, media
+from app import blender_blocking, config, creator_quality, hardware_scheduler, lora_trainer, media
 
 app = FastAPI(title="Videepo Windows GPU Agent", version="0.1.0")
 
@@ -46,6 +49,65 @@ def verify_agent_auth(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing X-Videepo-Agent-Token")
 
 
+def _vision_local_url() -> str:
+    return (os.environ.get("VIDEEPO_GPU_AGENT_VISION_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+
+
+def _probe_vision_vllm_sync() -> Dict[str, Any]:
+    cname = config.VLLM_VISION_CONTAINER
+    cstate: Optional[str] = None
+    restart_policy: Optional[str] = None
+    try:
+        proc = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}", cname],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            raw = (proc.stdout or "").strip()
+            parts = raw.split("|", 1)
+            cstate = parts[0].strip().lower() or None
+            restart_policy = parts[1].strip().lower() if len(parts) > 1 else None
+    except Exception:
+        cstate = None
+
+    v_url = _vision_local_url()
+    models = []
+    api_up = False
+    is_sleeping = False
+    try:
+        with httpx.Client(timeout=2.5) as client:
+            r = client.get(f"{v_url}/v1/models")
+            if r.status_code == 200:
+                api_up = True
+                models = [m.get("id") for m in ((r.json() or {}).get("data") or []) if m.get("id")]
+                try:
+                    sr = client.get(f"{v_url}/is_sleeping", timeout=2.0)
+                    if sr.status_code == 200:
+                        is_sleeping = bool((sr.json() or {}).get("is_sleeping", False))
+                except Exception:
+                    is_sleeping = False
+    except Exception:
+        api_up = False
+
+    ready = bool(api_up and models and not is_sleeping)
+    starting = bool(cstate == "running" and not api_up)
+    parked = bool(cstate in ("exited", "created"))
+    return {
+        "container": cname,
+        "container_state": cstate,
+        "restart_policy": restart_policy,
+        "available": bool(cstate is not None or api_up),
+        "ready": ready,
+        "starting": starting,
+        "sleeping": bool(is_sleeping or parked),
+        "models": models,
+        "url": v_url,
+    }
+
+
 @app.get("/health", dependencies=[Depends(verify_agent_auth)])
 def get_agent_health() -> Dict[str, Any]:
     gpu_name, vram_gb = hardware_scheduler.probe_local_nvidia_gpu_sync()
@@ -63,7 +125,87 @@ def get_agent_health() -> Dict[str, Any]:
         "comfy_loras_dir": str(loras_dir),
         "installed_lora_count": lora_count,
         "trainer": trainer,
+        "blender": blender_blocking.probe_local_blender_sync(),
+        "vision": _probe_vision_vllm_sync(),
     }
+
+
+@app.get("/vision/status", dependencies=[Depends(verify_agent_auth)])
+def get_vision_status() -> Dict[str, Any]:
+    return _probe_vision_vllm_sync()
+
+
+@app.post("/vision/wake", dependencies=[Depends(verify_agent_auth)])
+def wake_vision_vllm(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Wake sleeping vLLM or start the parked `videepo-vision-vllm` Docker container on the GPU host."""
+    wait_sec = max(0.0, min(60.0, float((payload or {}).get("wait_sec") or 0.0)))
+    st = _probe_vision_vllm_sync()
+    if st["ready"]:
+        return {"ok": True, "action": "already_ready", **st}
+
+    v_url = _vision_local_url()
+    cname = config.VLLM_VISION_CONTAINER
+    action = "none"
+
+    if st["container_state"] == "running" and not st["starting"] and st["sleeping"]:
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                wr = client.post(f"{v_url}/wake_up")
+                if wr.status_code < 400:
+                    action = "http_wake_up"
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"vLLM /wake_up failed: {exc}")
+    elif st["container_state"] in ("exited", "created"):
+        proc = subprocess.run(["docker", "start", cname], capture_output=True, text=True, timeout=30, check=False)
+        if proc.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"docker start {cname} failed: {(proc.stderr or '')[:240]}")
+        action = "docker_start"
+    elif st["starting"]:
+        action = "already_starting"
+    else:
+        raise HTTPException(status_code=404, detail=f"Managed Vision container '{cname}' not found on GPU host")
+
+    if wait_sec > 0.0:
+        deadline = time.monotonic() + wait_sec
+        while time.monotonic() < deadline:
+            cur = _probe_vision_vllm_sync()
+            if cur["ready"]:
+                return {"ok": True, "action": action, **cur}
+            time.sleep(2.0)
+
+    final_st = _probe_vision_vllm_sync()
+    return {"ok": True, "action": action, **final_st}
+
+
+@app.post("/vision/sleep", dependencies=[Depends(verify_agent_auth)])
+def sleep_vision_vllm() -> Dict[str, Any]:
+    """Release Vision GPU VRAM (native /sleep on Linux; `docker stop` on Windows Docker Desktop WSL2)."""
+    st = _probe_vision_vllm_sync()
+    cname = config.VLLM_VISION_CONTAINER
+    v_url = _vision_local_url()
+    if st["container_state"] in ("exited", "created"):
+        return {"ok": True, "action": "already_parked", **st}
+
+    action = "none"
+    if os.name != "nt" and st["ready"]:
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                sr = client.post(f"{v_url}/sleep?level=1")
+                if sr.status_code < 400:
+                    action = "http_sleep"
+        except Exception:
+            action = "none"
+
+    if action == "none":
+        if st["container_state"] == "running":
+            proc = subprocess.run(["docker", "stop", cname], capture_output=True, text=True, timeout=30, check=False)
+            if proc.returncode != 0:
+                raise HTTPException(status_code=500, detail=f"docker stop {cname} failed: {(proc.stderr or '')[:240]}")
+            action = "docker_stop"
+        else:
+            return {"ok": True, "action": "not_running", **st}
+
+    return {"ok": True, "action": action, **_probe_vision_vllm_sync()}
 
 
 @app.get("/lora/status", dependencies=[Depends(verify_agent_auth)])
@@ -269,3 +411,49 @@ async def run_media_static_bg_lock(
     except Exception as exc:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=f"GPU agent static-bg-lock failed: {exc}")
+
+
+@app.post("/blender/render-blocking", dependencies=[Depends(verify_agent_auth)])
+async def run_blender_render_blocking(spec: Dict[str, Any] = Body(...)) -> FileResponse:
+    """
+    Execute Headless Blender 4.x Track B 3D IK + ShaderNodeHoldout blocking on the GPU host
+    and return a compressed ZIP containing `holdout_rgba/`, `full_rgba/`, `joints_3d_2d.json`,
+    and `render_meta.json`.
+    """
+    width = int(spec.get("width") or 960)
+    height = int(spec.get("height") or 720)
+    frame_count = int(spec.get("frame_count") or 1)
+    if width < 64 or width > 2048 or height < 64 or height > 2048:
+        raise HTTPException(status_code=400, detail="Invalid blocking resolution bounds (64..2048)")
+    if frame_count < 1 or frame_count > 240:
+        raise HTTPException(status_code=400, detail="Invalid blocking frame_count bounds (1..240)")
+
+    probe = blender_blocking.probe_local_blender_sync()
+    if not probe.get("available"):
+        raise HTTPException(status_code=503, detail="Headless Blender binary not installed on GPU agent host")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="vdp_ag_blender_", dir=str(_agent_work_root())))
+    render_dir = tmp_dir / "render"
+    bundle_zip = tmp_dir / "blender_blocking_bundle.zip"
+    try:
+        blender_blocking.run_blender_blocking_local_sync(
+            spec,
+            render_dir,
+            blender_bin=probe["path"],
+            timeout_sec=240,
+        )
+        blender_blocking.pack_blocking_outputs_to_zip(render_dir, bundle_zip)
+        if not bundle_zip.is_file():
+            raise RuntimeError("Blender blocking produced no ZIP bundle")
+        return FileResponse(
+            path=str(bundle_zip),
+            media_type="application/zip",
+            filename="blender_blocking_bundle.zip",
+            background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
+    except HTTPException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"GPU agent Blender blocking failed: {exc}")

@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   KeyRound,
   Loader2,
@@ -11,13 +14,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Stethoscope,
   Trash2,
   Users,
   X,
+  XCircle,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { useVideepoStore } from '../../store/useVideepoStore'
-import type { StudioSettingsResponse } from '../../types/videepo'
+import type { StudioSettingsResponse, SystemDoctorReport } from '../../types/videepo'
 
 export function StudioSettingsModal() {
   const open = useVideepoStore((s) => s.showSettingsModal)
@@ -29,10 +34,17 @@ export function StudioSettingsModal() {
   const refreshHealth = useVideepoStore((s) => s.refreshHealth)
   const pushToast = useVideepoStore((s) => s.pushToast)
 
-  const [tab, setTab] = useState<'providers' | 'routing' | 'local' | 'account'>('providers')
+  const [tab, setTab] = useState<'providers' | 'routing' | 'local' | 'doctor' | 'account'>('providers')
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [data, setData] = useState<StudioSettingsResponse | null>(null)
+  const [doctorReport, setDoctorReport] = useState<SystemDoctorReport | null>(null)
+  const [loadingDoctor, setLoadingDoctor] = useState(false)
+  const [doctorTierPreview, setDoctorTierPreview] = useState<'auto' | 'tier_s' | 'tier_a' | 'tier_b' | 'tier_c'>('auto')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copyStatusText, setCopyStatusText] = useState('')
+  const copyTimerRef = useRef<number | null>(null)
+  const lastCopyAnnounceRef = useRef('')
 
   // Account, LAN Users, Sharing & Bug Reports state
   const [authUser, setAuthUser] = useState<any | null>(null)
@@ -118,11 +130,60 @@ export function StudioSettingsModal() {
     }
   }
 
+  const refreshDoctor = async (overrideTier?: string) => {
+    setLoadingDoctor(true)
+    try {
+      const res = await api.getSystemDoctor(overrideTier ?? doctorTierPreview)
+      setDoctorReport(res)
+    } catch (err: any) {
+      pushToast('error', `GPU Doctor check failed: ${err.message || 'Unknown error'}`)
+    } finally {
+      setLoadingDoctor(false)
+    }
+  }
+
+  const copyCommand = async (id: string, text: string) => {
+    if (!text.trim()) return
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      try {
+        const prev = document.activeElement as HTMLElement | null
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.cssText = 'position:fixed;inset-block-start:0;opacity:0'
+        document.body.append(ta)
+        ta.select()
+        ok = document.execCommand('copy')
+        ta.remove()
+        prev?.focus({ preventScroll: true })
+      } catch {
+        ok = false
+      }
+    }
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    let msg = ok ? 'Copied' : 'Copy failed'
+    if (msg === lastCopyAnnounceRef.current) msg += '\u00A0'
+    lastCopyAnnounceRef.current = msg
+    setCopiedId(ok ? id : `err:${id}`)
+    setCopyStatusText(msg)
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedId(null)
+      setCopyStatusText('')
+    }, 2000)
+  }
+
   useEffect(() => {
     if (open && tab === 'local') {
       refreshLocalLoras()
     }
-  }, [open, tab])
+    if (open && tab === 'doctor') {
+      refreshDoctor(doctorTierPreview)
+    }
+  }, [open, tab, doctorTierPreview])
 
   const hydrateDraft = (res: StudioSettingsResponse) => {
     setData(res)
@@ -396,7 +457,8 @@ export function StudioSettingsModal() {
                   { id: 'providers', label: '1. Frontier Providers' },
                   { id: 'routing', label: '2. Capability Routing' },
                   { id: 'local', label: '3. Local GPU Engines' },
-                  { id: 'account', label: '4. Account & LAN Users' },
+                  { id: 'doctor', label: '4. GPU Doctor' },
+                  { id: 'account', label: '5. Account & LAN Users' },
                 ] as const)
               : ([{ id: 'account', label: 'Account & Profile' }] as const)
             ).map((t) => (
@@ -1257,6 +1319,310 @@ export function StudioSettingsModal() {
                   </div>
                 )}
               </div>
+            </div>
+          ) : tab === 'doctor' ? (
+            <div className="space-y-4">
+              {/* Doctor Summary Banner */}
+              <div className="rounded-xl bg-[#14192a] border border-[#283252] p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300 shrink-0">
+                      <Stethoscope className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
+                        <span>Turnkey GPU &amp; Environment Readiness Doctor</span>
+                        {doctorReport && (
+                          <span className="px-2 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[10px] font-medium">
+                            {doctorReport.blueprint.label}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {doctorReport
+                          ? `${doctorReport.hardware_tier.detected_gpu_name} (${doctorReport.hardware_tier.detected_vram_gb} GB VRAM) · Host OS: ${doctorReport.os}`
+                          : 'Inspecting ComfyUI, VRAM flags, custom nodes, tier checkpoints, Vision VLM, and Headless Blender...'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="sr-only" htmlFor="doctor-tier-preview">
+                      Preview tier blueprint
+                    </label>
+                    <select
+                      id="doctor-tier-preview"
+                      value={doctorTierPreview}
+                      onChange={(e) => setDoctorTierPreview(e.target.value as any)}
+                      className="px-2 py-1 rounded bg-[#0c101c] border border-[#2a3454] text-[11px] text-slate-200"
+                    >
+                      <option value="auto">Detected Tier (Live)</option>
+                      <option value="tier_s">Preview Tier S (64–96+ GB)</option>
+                      <option value="tier_a">Preview Tier A (24–48 GB)</option>
+                      <option value="tier_b">Preview Tier B (10–16 GB)</option>
+                      <option value="tier_c">Preview Tier C (Zero-GPU)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => refreshDoctor(doctorTierPreview)}
+                      className="px-2.5 py-1 rounded-md bg-[#1b2238] hover:bg-[#252f4d] border border-[#2d385c] text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingDoctor ? 'animate-spin' : ''}`} />
+                      Re-Check
+                    </button>
+                  </div>
+                </div>
+
+                {doctorReport && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 font-medium">
+                      <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                      {doctorReport.summary.pass} PASS
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-medium">
+                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                      {doctorReport.summary.warn} WARN
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium">
+                      <XCircle className="w-3 h-3" aria-hidden="true" />
+                      {doctorReport.summary.fail} FAIL
+                    </span>
+                    <span className="text-slate-400 ml-auto text-[10px]">
+                      CLI setup: <code className="font-mono text-slate-200">python -m app.doctor --setup</code>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Shared polite live region for copy confirmations */}
+              <div className="sr-only" role="status" aria-live="polite">
+                {copyStatusText}
+              </div>
+
+              {/* 10-Gate Readiness Checklist */}
+              {loadingDoctor && !doctorReport ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                  Running 10-gate GPU readiness diagnostics...
+                </div>
+              ) : doctorReport ? (
+                <div className="space-y-2">
+                  {doctorReport.checks.map((chk) => {
+                    const isPass = chk.status === 'pass'
+                    const isWarn = chk.status === 'warn'
+                    const badgeCls = isPass
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                      : isWarn
+                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                        : 'bg-rose-500/15 border-rose-500/35 text-rose-200'
+                    const copyKey = `chk:${chk.id}`
+                    const isCopied = copiedId === copyKey
+                    const isErr = copiedId === `err:${copyKey}`
+                    return (
+                      <div
+                        key={chk.id}
+                        className="rounded-lg bg-[#0d111d] border border-[#232c48] p-3 space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase shrink-0 ${badgeCls}`}
+                            >
+                              {isPass ? (
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                              ) : isWarn ? (
+                                <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                              ) : (
+                                <XCircle className="w-3 h-3" aria-hidden="true" />
+                              )}
+                              {chk.status}
+                            </span>
+                            <span className="text-xs font-medium text-white truncate">{chk.title}</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">{chk.detail}</p>
+                        {chk.fix && (
+                          <div className="flex items-center justify-between gap-2 rounded bg-[#080b13] border border-[#1f2842] px-2.5 py-1.5">
+                            <code className="text-[10px] font-mono text-cyan-200 break-all">{chk.fix}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyCommand(copyKey, chk.fix || '')}
+                              aria-label={`Copy fix command for ${chk.title}`}
+                              className="min-w-[24px] min-h-[24px] px-2 py-1 rounded bg-[#182038] hover:bg-[#243054] border border-[#2f3d68] text-[10px] text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                                  <span>Copied</span>
+                                </>
+                              ) : isErr ? (
+                                <span>Copy failed</span>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" aria-hidden="true" />
+                                  <span>Copy Fix</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+
+                  {/* Secondary Progressive-Disclosure Panels */}
+                  <details className="rounded-lg bg-[#14192a] border border-[#283252] p-3">
+                    <summary className="text-xs font-semibold text-slate-200 cursor-pointer select-none">
+                      Tier Blueprint — ComfyUI Launch Flags &amp; Vision Backend ({doctorReport.blueprint.tier})
+                    </summary>
+                    <div className="mt-2.5 space-y-2 text-[11px] text-slate-300">
+                      <p className="text-slate-400">{doctorReport.blueprint.notes}</p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        <div className="rounded bg-[#0b0e18] border border-[#202944] p-2.5 space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            ComfyUI Launch Flags
+                          </div>
+                          <code className="block font-mono text-[10px] text-emerald-200 break-all">
+                            {doctorReport.blueprint.comfyui_flags.length > 0
+                              ? `python main.py ${doctorReport.blueprint.comfyui_flags.join(' ')}`
+                              : 'Local ComfyUI optional on Tier C'}
+                          </code>
+                        </div>
+                        <div className="rounded bg-[#0b0e18] border border-[#202944] p-2.5 space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            Vision VLM Setup ({doctorReport.blueprint.vision_engine})
+                          </div>
+                          <code className="block font-mono text-[10px] text-indigo-200 break-all">
+                            {doctorReport.blueprint.vision_setup_cmd}
+                          </code>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded bg-[#080b13] border border-[#1f2842] px-2.5 py-1.5">
+                        <code className="text-[10px] font-mono text-violet-200">
+                          .\scripts\setup-videepo.ps1 -Tier {doctorReport.blueprint.tier} -WithBlender
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyCommand(
+                              'setup-win',
+                              `.\\scripts\\setup-videepo.ps1 -Tier ${doctorReport.blueprint.tier} -WithBlender`,
+                            )
+                          }
+                          aria-label="Copy Windows setup script command"
+                          className="min-w-[24px] min-h-[24px] px-2 py-1 rounded bg-[#182038] hover:bg-[#243054] border border-[#2f3d68] text-[10px] text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          {copiedId === 'setup-win' ? (
+                            <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>{copiedId === 'setup-win' ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+
+                  <details className="rounded-lg bg-[#14192a] border border-[#283252] p-3">
+                    <summary className="text-xs font-semibold text-slate-200 cursor-pointer select-none">
+                      Missing Tier Model Checkpoints ({doctorReport.missing_models.length})
+                    </summary>
+                    <div className="mt-2.5 space-y-2 text-[11px]">
+                      {doctorReport.missing_models.length === 0 ? (
+                        <p className="text-emerald-300">All required and optional models for this tier are installed.</p>
+                      ) : (
+                        <>
+                          <div className="space-y-1.5">
+                            {doctorReport.missing_models.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#0b0e18] border border-[#202944] px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-slate-200 font-medium">
+                                    {m.label}{' '}
+                                    <span
+                                      className={`ml-1 px-1.5 py-0.5 rounded text-[9px] uppercase ${
+                                        m.required
+                                          ? 'bg-rose-500/20 text-rose-200'
+                                          : 'bg-slate-700/60 text-slate-300'
+                                      }`}
+                                    >
+                                      {m.required ? 'Required' : 'Optional'}
+                                    </span>
+                                  </div>
+                                  <div className="font-mono text-[10px] text-slate-400 truncate">
+                                    models/{m.subfolder}/{m.filename}
+                                  </div>
+                                </div>
+                                <div className="text-right text-[10px] text-slate-400 shrink-0">
+                                  <div>~{m.size_gb} GB</div>
+                                  <div>{m.license_family}</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded bg-[#080b13] border border-[#1f2842] px-2.5 py-1.5">
+                            <code className="text-[10px] font-mono text-cyan-200">
+                              python -m app.doctor --download-models --required-only
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyCommand('dl-models', 'python -m app.doctor --download-models --required-only')
+                              }
+                              aria-label="Copy model download command"
+                              className="min-w-[24px] min-h-[24px] px-2 py-1 rounded bg-[#182038] hover:bg-[#243054] border border-[#2f3d68] text-[10px] text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {copiedId === 'dl-models' ? (
+                                <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                              ) : (
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                              )}
+                              <span>{copiedId === 'dl-models' ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </details>
+
+                  <details className="rounded-lg bg-[#14192a] border border-[#283252] p-3">
+                    <summary className="text-xs font-semibold text-slate-200 cursor-pointer select-none">
+                      Missing ComfyUI Custom Nodes ({doctorReport.missing_nodes.length})
+                    </summary>
+                    <div className="mt-2.5 space-y-1.5 text-[11px]">
+                      {doctorReport.missing_nodes.length === 0 ? (
+                        <p className="text-emerald-300">All required and optional ComfyUI custom nodes are present.</p>
+                      ) : (
+                        doctorReport.missing_nodes.map((n) => (
+                          <div
+                            key={n.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#0b0e18] border border-[#202944] px-2.5 py-1.5"
+                          >
+                            <div>
+                              <div className="text-slate-200 font-medium">
+                                {n.name}{' '}
+                                <span
+                                  className={`ml-1 px-1.5 py-0.5 rounded text-[9px] uppercase ${
+                                    n.required
+                                      ? 'bg-rose-500/20 text-rose-200'
+                                      : 'bg-slate-700/60 text-slate-300'
+                                  }`}
+                                >
+                                  {n.required ? 'Required' : 'Optional'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">{n.purpose}</div>
+                            </div>
+                            <code className="text-[10px] font-mono text-cyan-300">{n.repo_url}</code>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </details>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-4">

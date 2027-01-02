@@ -1,4 +1,4 @@
-export type ImageModelId = 'flux2_dev' | 'qwen_edit_2511'
+export type ImageModelId = 'flux2_dev' | 'flux2_klein_9b' | 'qwen_edit_2511'
 export type StudioImageModelId = ImageModelId | 'frontier_nano_banana' | 'frontier_openai_image' | 'cloud_fal' | 'cloud_replicate' | 'cloud_wavespeed'
 export type VideoModelId = 'ltx23' | 'wan22_vace' | 'minimax_h3' | 'cloud_gemini_omni'
 export type ChunkProcessingPolicy = 'render' | 'passthrough_credits' | 'reuse_master_intro' | 'skip'
@@ -58,18 +58,53 @@ export interface ModelSpec {
   default_params: Record<string, any>
 }
 
+export interface HarnessProfileInfo {
+  profile_id: string
+  label: string
+  rationale: string
+  tier: 'tier_s' | 'tier_a' | 'tier_b' | 'tier_c'
+  detected_gpu_name?: string | null
+  detected_vram_gb: number
+  vision_provider: string
+  vision_online: boolean
+  strict_local_only: boolean
+  allow_frontier: boolean
+  allow_frontier_sheets: boolean
+  default_keyframe_model: string
+  default_video_model: string
+  ltx_stage1_mode: string
+  qa_mode: 'hybrid' | 'local_only' | 'frontier_only'
+  frontier_call_cap: number
+  sheet_local_view_model: string
+  sheet_target_angles: string[]
+  sheet_candidates_per_angle: number
+  sheet_max_local_iterations: number
+  sheet_pass_threshold: number
+  wave_a_batch_size: number
+  wave_b_batch_size: number
+  qa_sample_per_batch: number
+  exclusive_gpu_handoff: boolean
+  vision_concurrency: number
+  minimax_h3_available: boolean
+}
+
 export interface SystemHealth {
   status: string
   comfyui: {
     online: boolean
     url: string
     comfyui_version?: string
+    pytorch_version?: string
     gpu_name?: string
     vram_total_gb?: number
     vram_free_gb?: number
+    gguf_available?: boolean
+    tier_b_models?: Record<string, any>
+    low_vram_warnings?: string[]
     error?: string
   }
   hardware_tier?: HardwareTierInfo | null
+  harness_profile?: HarnessProfileInfo | null
   vram_residency?: {
     warm_models: string[]
     last_loaded_model: string | null
@@ -86,8 +121,18 @@ export interface SystemHealth {
     model_ready?: boolean
     sleep_mode_supported?: boolean
     sleeping?: boolean
+    starting?: boolean
+    remote_gpu_agent?: boolean
     error?: string
   }
+  blender?: {
+    available: boolean
+    transport: 'local' | 'gpu_agent' | 'none'
+    version?: string | null
+    local_available?: boolean
+    remote_available?: boolean
+  }
+  pose_layering?: Record<string, any>
   astra?: {
     available: boolean
     cli_installed: boolean
@@ -166,7 +211,9 @@ export interface SystemHealth {
     }
   }
   minimax_h3?: {
+    nodes_present?: boolean
     available: boolean
+    blocked_reason?: string | null
     fun_controlnet_node: boolean
   }
   models: {
@@ -182,6 +229,74 @@ export interface SystemHealth {
     legacy_import_available: boolean
   }
 }
+
+export interface SystemDoctorCheck {
+  id: string
+  title: string
+  status: 'pass' | 'warn' | 'fail'
+  detail: string
+  fix?: string
+}
+
+export interface SystemDoctorModelSpec {
+  id: string
+  label: string
+  subfolder: string
+  filename: string
+  size_gb: number
+  required: boolean
+  license_family: string
+  repo_id?: string
+  repo_path?: string
+}
+
+export interface SystemDoctorNodeSpec {
+  id: string
+  name: string
+  node_class: string
+  repo_url: string
+  required: boolean
+  purpose: string
+}
+
+export interface SystemDoctorBlueprint {
+  tier: 'tier_s' | 'tier_a' | 'tier_b' | 'tier_c'
+  label: string
+  comfyui_flags: string[]
+  vision_engine: string
+  vision_model: string
+  vision_setup_cmd: string
+  default_image_model: string
+  default_video_model: string
+  notes: string
+  models: SystemDoctorModelSpec[]
+  custom_nodes: SystemDoctorNodeSpec[]
+}
+
+export interface SystemDoctorReport {
+  os: string
+  tier: 'tier_s' | 'tier_a' | 'tier_b' | 'tier_c'
+  hardware_tier: HardwareTierInfo
+  blueprint: SystemDoctorBlueprint
+  summary: {
+    pass: number
+    warn: number
+    fail: number
+    ready: boolean
+  }
+  checks: SystemDoctorCheck[]
+  missing_models: SystemDoctorModelSpec[]
+  missing_nodes: SystemDoctorNodeSpec[]
+  blender?: {
+    available: boolean
+    transport?: string
+    version?: string | null
+  }
+  next_commands: string[]
+}
+
+export type StyleShiftBlockingMode = 'auto' | 'blender_3d' | 'motion_guide_2d'
+export type StyleShiftPropShape = 'auto' | 'wheel' | 'box' | 'cylinder'
 
 export interface ProjectStats {
   chunk_count: number

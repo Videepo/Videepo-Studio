@@ -2,17 +2,18 @@ services:
   videepo-vision-vllm:
     image: vllm/vllm-openai:latest
     container_name: videepo-vision-vllm
-    restart: "no"
+    restart: unless-stopped
     ipc: host
     ports:
       - "127.0.0.1:11434:8000"
     environment:
       - VLLM_SERVER_DEV_MODE=1
       - VLLM_USE_V2_MODEL_RUNNER=0
-      - HF_TOKEN=${HF_TOKEN:-}
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
     volumes:
-      - ${VIDEEPO_VLLM_CACHE_DIR:-../data/cache/vllm}/huggingface:/root/.cache/huggingface
-      - ${VIDEEPO_VLLM_CACHE_DIR:-../data/cache/vllm}/vllm-compile:/root/.cache/vllm
+      - ${VIDEEPO_VLLM_MODEL_DIR:-../data/cache/vllm-model}:/models/qwen3-vl-32b-nvfp4:ro
+      - ${VIDEEPO_VLLM_COMPILE_CACHE:-../data/cache/vllm-compile}:/root/.cache/vllm
     deploy:
       resources:
         reservations:
@@ -21,7 +22,7 @@ services:
               count: 1
               capabilities: [gpu]
     command:
-      - ${VIDEEPO_VLLM_MODEL_REPO:-RedHatAI/Qwen3-VL-32B-Instruct-NVFP4}
+      - /models/qwen3-vl-32b-nvfp4
       - --served-model-name
       - qwen3-vl-32b-nvfp4
       - --host

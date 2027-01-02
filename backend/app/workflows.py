@@ -7,11 +7,20 @@ FLUX2_UNET = "flux2_dev_fp8mixed.safetensors"
 FLUX2_CLIP = "mistral_3_small_flux2_fp8.safetensors"
 FLUX2_VAE = "flux2-vae.safetensors"
 
+# Tier B / Fast 4-step FLUX.2 Klein 9B (native 12 GB VRAM fit, 39s warm!)
+FLUX2_KLEIN_9B_GGUF = "flux-2-klein-9b-Q6_K.gguf"
+FLUX2_KLEIN_9B_CLIP = "qwen_3_8b_fp8mixed.safetensors"
+
 QWEN_UNET = "qwen_image_edit_2511_fp8mixed.safetensors"
+QWEN_GGUF = "qwen-image-edit-2511-Q3_K_M.gguf"
 QWEN_CLIP = "qwen_2.5_vl_7b_fp8_scaled.safetensors"
 QWEN_VAE = "qwen_image_vae.safetensors"
 
 LTX23_CKPT = "ltx-2.3-22b-dev-fp8.safetensors"
+LTX23_GGUF = "ltx-2.3-22b-dev-Q3_K_M.gguf"
+LTX23_VIDEO_VAE = "ltx-2.3-22b-dev_video_vae.safetensors"
+LTX23_AUDIO_VAE = "ltx-2.3-22b-dev_audio_vae.safetensors"
+LTX23_CONNECTORS = "ltx-2.3-22b-dev_embeddings_connectors.safetensors"
 LTX23_TEXT_ENC = "gemma_3_12B_it_fp8_scaled.safetensors"
 LTX23_IC_LORA = "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
 LTX23_DISTILLED_LORA = "ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors"
@@ -19,6 +28,8 @@ LTX23_UPSCALER = "ltx-2.3-spatial-upscaler-x2-1.1.safetensors"
 
 WAN_HIGH_UNET = "wan2.2_fun_vace_high_noise_14B_fp8_scaled.safetensors"
 WAN_LOW_UNET = "wan2.2_fun_vace_low_noise_14B_fp8_scaled.safetensors"
+WAN_HIGH_GGUF = "Wan2.2-VACE-Fun-A14B-high-noise-Q3_K_M.gguf"
+WAN_LOW_GGUF = "Wan2.2-VACE-Fun-A14B-low-noise-Q3_K_M.gguf"
 WAN_CLIP = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 WAN_VAE = "wan_2.1_vae.safetensors"
 
@@ -57,9 +68,15 @@ MODEL_CATALOG: Dict[str, Any] = {
             "default_params": {"steps": 28, "guidance": 4.0, "seed": 42},
         },
         {
+            "id": "flux2_klein_9b",
+            "label": "FLUX.2 Klein 9B (Fast 4-Step / 12 GB)",
+            "description": "Distilled 4-step FLUX.2 Klein 9B (GGUF/FP8 + Qwen3 8B) — native 12 GB VRAM fit (~39s warm) and instant draft mode on high-VRAM GPUs.",
+            "default_params": {"steps": 4, "guidance": 1.0, "seed": 42},
+        },
+        {
             "id": "qwen_edit_2511",
             "label": "Qwen-Image-Edit-2511",
-            "description": "Multi-reference Qwen-Image-Edit 2511 FP8 with turnaround sheet awareness and negative prompt.",
+            "description": "Multi-reference Qwen-Image-Edit 2511 (FP8 / GGUF) with turnaround sheet awareness and negative prompt.",
             "default_params": {"steps": 30, "cfg": 4.5, "denoise": 1.0, "seed": 7823},
         },
     ],
@@ -189,12 +206,12 @@ def build_multiref_style_prompt(
                 f"Do NOT copy the pose or background from image 2.{sheet_guard}"
             )
         return (
-            "Edit image 1 into an ultra-photorealistic IMAX live-action sci-fi movie still with "
-            "Industrial Light & Magic VFX. Keep the exact camera angle, framing, subject pose, "
+            "Edit image 1 into an ultra-photorealistic IMAX live-action feature-film still. "
+            "Keep the exact camera angle, framing, subject pose, "
             "facial expression, and spatial composition of image 1. "
             f"Using {src2} strictly as the character design and material reference for {d1}, "
-            f"replace the CGI {d1} inside image 1's exact pose and orientation with the "
-            f"hyper-detailed armor, textures, and craftsmanship of {d1} from image 2.{angle_hint} "
+            f"replace {d1} inside image 1's exact pose and orientation with the "
+            f"exact design, textures, materials, and craftsmanship of {d1} from image 2.{angle_hint} "
             "Simultaneously upgrade all background surfaces in image 1 into real-world live-action "
             "cinematography with volumetric lighting, natural shadows, and 35mm film grain. "
             f"Do NOT copy the pose or background from image 2.{sheet_guard}"
@@ -214,8 +231,8 @@ def build_multiref_style_prompt(
             f"Render all backgrounds and lighting strictly in the target art style above.{sheet_guard}"
         )
     return (
-        "Edit image 1 into an ultra-photorealistic IMAX live-action sci-fi movie still with "
-        "Industrial Light & Magic VFX. Keep the exact camera angle, framing, subject poses, "
+        "Edit image 1 into an ultra-photorealistic IMAX live-action feature-film still. "
+        "Keep the exact camera angle, framing, subject poses, "
         "expressions, and spatial composition of image 1. "
         f"Using {src2} strictly as the visual design reference for {d1} and {src3} strictly "
         f"as the visual design reference for {d2}, replace both characters inside image 1's "
@@ -223,6 +240,93 @@ def build_multiref_style_prompt(
         "from image 2 and image 3. Upgrade all backgrounds into live-action cinema photography "
         f"with natural lighting and film grain.{sheet_guard}"
     )
+
+
+def _pick_matching_model(candidates: List[str], patterns: List[str]) -> Optional[str]:
+    """Return the first installed ComfyUI model filename matching any case-insensitive substring pattern."""
+    if not candidates:
+        return None
+    for pat in patterns:
+        pl = pat.lower()
+        for c in candidates:
+            if pl in c.lower():
+                return c
+    return None
+
+
+def resolve_tier_b_model_plan(avail_models: Dict[str, List[str]]) -> Dict[str, Any]:
+    """
+    Inspect discovered ComfyUI model files (`checkpoints`, `diffusion_models`, `gguf_unets`,
+    `text_encoders`, `vaes`) and resolve optimal FP8 vs GGUF bindings for each engine.
+    Enables automatic Low-VRAM (Tier B) GGUF & FLUX.2 Klein 9B routing without breaking
+    existing Tier S / Tier A safetensors setups.
+    """
+    ckpts = avail_models.get("checkpoints") or []
+    unets = avail_models.get("diffusion_models") or []
+    ggufs = avail_models.get("gguf_unets") or []
+    clips = avail_models.get("text_encoders") or []
+    vaes = avail_models.get("vaes") or []
+
+    # FLUX.2 [dev] FP8
+    flux2_dev_fp8 = _pick_matching_model(unets, [FLUX2_UNET, "flux2_dev", "flux2-dev"])
+
+    # FLUX.2 Klein 9B (prefer GGUF Q6/Q5/Q4/Q8, or safetensors)
+    klein_gguf = _pick_matching_model(ggufs, ["flux-2-klein-9b", "flux2-klein-9b", "flux_2_klein_9b", "klein-9b", "klein_9b"])
+    klein_fp8 = _pick_matching_model(unets, ["flux-2-klein-9b", "flux2-klein-9b", "flux_2_klein_9b", "klein-9b", "klein_9b"])
+    klein_clip = _pick_matching_model(clips, [FLUX2_KLEIN_9B_CLIP, "qwen_3_8b", "qwen3_8b", "qwen-3-8b"])
+    flux2_vae = _pick_matching_model(vaes, [FLUX2_VAE, "flux2-vae", "flux2_vae"])
+
+    # Qwen-Image-Edit-2511
+    qwen_fp8 = _pick_matching_model(unets, [QWEN_UNET, "qwen_image_edit_2511"])
+    qwen_gguf = _pick_matching_model(ggufs, ["qwen-image-edit-2511", "qwen_image_edit_2511"])
+
+    # LTX-2.3 22B
+    ltx_ckpt = _pick_matching_model(ckpts, [LTX23_CKPT, "ltx-2.3-22b"])
+    ltx_gguf = _pick_matching_model(ggufs, ["ltx-2.3-22b", "ltx2.3-22b", "ltx_2.3_22b"])
+    ltx_vvae = _pick_matching_model(vaes, [LTX23_VIDEO_VAE, "ltx-2.3-22b-dev_video_vae", "ltx23_video_vae"])
+    ltx_avae = _pick_matching_model(vaes, [LTX23_AUDIO_VAE, "ltx-2.3-22b-dev_audio_vae", "ltx23_audio_vae"])
+    ltx_conn = _pick_matching_model(clips, [LTX23_CONNECTORS, "embeddings_connectors"])
+    ltx_te = _pick_matching_model(clips, [LTX23_TEXT_ENC, "gemma_3_12b", "gemma-3-12b"])
+
+    # Wan 2.2 Fun VACE 14B
+    wan_hi_fp8 = _pick_matching_model(unets, [WAN_HIGH_UNET, "vace_high_noise", "vace-high-noise"])
+    wan_lo_fp8 = _pick_matching_model(unets, [WAN_LOW_UNET, "vace_low_noise", "vace-low-noise"])
+    wan_hi_gguf = _pick_matching_model(ggufs, ["vace-fun-a14b-high", "vace_high", "vace-high"])
+    wan_lo_gguf = _pick_matching_model(ggufs, ["vace-fun-a14b-low", "vace_low", "vace-low"])
+
+    return {
+        "flux2_dev": {"fp8_unet": flux2_dev_fp8, "available": bool(flux2_dev_fp8)},
+        "flux2_klein_9b": {
+            "unet": klein_gguf or klein_fp8,
+            "use_gguf": bool(klein_gguf),
+            "clip": klein_clip,
+            "vae": flux2_vae,
+            "available": bool((klein_gguf or klein_fp8) and klein_clip and flux2_vae),
+        },
+        "qwen_edit_2511": {
+            "fp8_unet": qwen_fp8,
+            "gguf_unet": qwen_gguf,
+            "available": bool(qwen_fp8 or qwen_gguf),
+        },
+        "ltx23": {
+            "fp8_ckpt": ltx_ckpt,
+            "gguf_unet": ltx_gguf,
+            "video_vae": ltx_vvae,
+            "audio_vae": ltx_avae,
+            "connectors": ltx_conn,
+            "text_encoder": ltx_te,
+            "gguf_ready": bool(ltx_gguf and ltx_vvae and ltx_avae and ltx_conn and ltx_te),
+            "available": bool(ltx_ckpt or (ltx_gguf and ltx_vvae and ltx_avae and ltx_conn and ltx_te)),
+        },
+        "wan22_vace": {
+            "fp8_high": wan_hi_fp8,
+            "fp8_low": wan_lo_fp8,
+            "gguf_high": wan_hi_gguf,
+            "gguf_low": wan_lo_gguf,
+            "gguf_ready": bool(wan_hi_gguf and wan_lo_gguf),
+            "available": bool((wan_hi_fp8 and wan_lo_fp8) or (wan_hi_gguf and wan_lo_gguf)),
+        },
+    }
 
 
 def build_flux2_edit_workflow(
@@ -238,10 +342,15 @@ def build_flux2_edit_workflow(
     loras: Optional[List[Dict[str, Any]]] = None,
     preserve_src_aspect: bool = False,
     ignore_source: bool = False,
+    unet_name: Optional[str] = None,
+    clip_name: Optional[str] = None,
+    vae_name: Optional[str] = None,
+    use_gguf: bool = False,
 ) -> Dict[str, Any]:
     """
-    Build ComfyUI API workflow for FLUX.2 [dev] image editing (single-ref or multi-ref)
-    with optional stacked Character LoRA loaders (Stage D). SaveImage is node '17'.
+    Build ComfyUI API workflow for FLUX.2 [dev] or FLUX.2 Klein 9B image editing
+    (single-ref or multi-ref, safetensors or GGUF) with optional stacked Character LoRA loaders.
+    SaveImage is node '17'.
     When `preserve_src_aspect=True` (used by Sheet Studio), node '5' uses `ImageScaleToTotalPixels`
     so widescreen sheets or tall character crops are never squished into square `1024x1024` outputs.
     """
@@ -267,10 +376,18 @@ def build_flux2_edit_workflow(
             },
         }
     )
+    eff_unet = unet_name or FLUX2_UNET
+    eff_clip = clip_name or FLUX2_CLIP
+    eff_vae = vae_name or FLUX2_VAE
+    unet_node = (
+        {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": eff_unet}}
+        if use_gguf
+        else {"class_type": "UNETLoader", "inputs": {"unet_name": eff_unet, "weight_dtype": "default"}}
+    )
     wf: Dict[str, Any] = {
-        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": FLUX2_UNET, "weight_dtype": "default"}},
-        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": FLUX2_CLIP, "type": "flux2", "device": "default"}},
-        "3": {"class_type": "VAELoader", "inputs": {"vae_name": FLUX2_VAE}},
+        "1": unet_node,
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": eff_clip, "type": "flux2", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": eff_vae}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt_text, "clip": ["2", 0]}},
         "8": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["7", 0], "guidance": float(guidance)}},
     }
@@ -342,6 +459,45 @@ def build_flux2_edit_workflow(
     return wf
 
 
+def build_flux2_klein_edit_workflow(
+    src_image_rel: str,
+    prompt_text: str,
+    output_prefix: str,
+    width: int = 960,
+    height: int = 720,
+    steps: int = 4,
+    guidance: float = 1.0,
+    seed: int = 42,
+    char_ref_rels: Optional[List[str]] = None,
+    loras: Optional[List[Dict[str, Any]]] = None,
+    preserve_src_aspect: bool = False,
+    ignore_source: bool = False,
+    unet_name: Optional[str] = None,
+    clip_name: Optional[str] = None,
+    vae_name: Optional[str] = None,
+    use_gguf: bool = True,
+) -> Dict[str, Any]:
+    """Build ComfyUI API workflow for 4-step distilled FLUX.2 Klein 9B (native 12 GB fit). SaveImage is node '17'."""
+    return build_flux2_edit_workflow(
+        src_image_rel=src_image_rel,
+        prompt_text=prompt_text,
+        output_prefix=output_prefix,
+        width=width,
+        height=height,
+        steps=steps,
+        guidance=guidance,
+        seed=seed,
+        char_ref_rels=char_ref_rels,
+        loras=loras,
+        preserve_src_aspect=preserve_src_aspect,
+        ignore_source=ignore_source,
+        unet_name=unet_name or FLUX2_KLEIN_9B_GGUF,
+        clip_name=clip_name or FLUX2_KLEIN_9B_CLIP,
+        vae_name=vae_name or FLUX2_VAE,
+        use_gguf=use_gguf,
+    )
+
+
 def build_qwen_keyframe_workflow(
     input_image_rel: str,
     output_prefix: str,
@@ -355,12 +511,20 @@ def build_qwen_keyframe_workflow(
     denoise: float = 1.0,
     ref_image2_rel: Optional[str] = None,
     ref_image3_rel: Optional[str] = None,
+    unet_name: Optional[str] = None,
+    use_gguf: bool = False,
 ) -> Dict[str, Any]:
-    """Build ComfyUI API workflow for Qwen-Image-Edit-2511 FP8. SaveImage is node '16'."""
+    """Build ComfyUI API workflow for Qwen-Image-Edit-2511 (FP8 or GGUF). SaveImage is node '16'."""
+    eff_qwen_unet = unet_name or (QWEN_GGUF if use_gguf else QWEN_UNET)
+    qwen_unet_node = (
+        {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": eff_qwen_unet}}
+        if use_gguf
+        else {"class_type": "UNETLoader", "inputs": {"unet_name": eff_qwen_unet, "weight_dtype": "default"}}
+    )
     graph: Dict[str, Any] = {
         "1": {"class_type": "LoadImage", "inputs": {"image": input_image_rel}},
         "2": {"class_type": "FluxKontextImageScale", "inputs": {"image": ["1", 0]}},
-        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": QWEN_UNET, "weight_dtype": "default"}},
+        "3": qwen_unet_node,
         "4": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["3", 0], "shift": 3.1}},
         "5": {"class_type": "CFGNorm", "inputs": {"model": ["4", 0], "strength": 1.0, "pre_cfg": False}},
         "6": {"class_type": "CLIPLoader", "inputs": {"clip_name": QWEN_CLIP, "type": "qwen_image", "device": "default"}},
@@ -457,22 +621,48 @@ def build_ltx23_iclora_workflow(
     nag_tau: float = 1.5,
     context_windows: str = "auto",
     src_audio_rel: Optional[str] = None,
+    gguf_unet: Optional[str] = None,
+    video_vae_name: Optional[str] = None,
+    audio_vae_name: Optional[str] = None,
+    connectors_name: Optional[str] = None,
+    text_encoder_name: Optional[str] = None,
+    low_vram_tiled_vae: bool = False,
 ) -> Dict[str, Any]:
     """
-    Build ComfyUI API workflow for LTX-2.3 22B (FP8) + IC-LoRA Union Control
-    (Canny, Depth Anything V2, or Depth+Canny Hybrid) with optional NAGuidance for
-    Distilled negative-prompt steering, native LTXVContextWindows for long shots,
-    optional 2x spatial latent upscaling, and optional Character Identity LoRAs.
-    SaveVideo is node '42'.
+    Build ComfyUI API workflow for LTX-2.3 22B (FP8 Checkpoint or Tier B GGUF + standalone VAEs)
+    + IC-LoRA Union Control (Canny, Depth Anything V2, or Depth+Canny Hybrid) with optional
+    NAGuidance for Distilled negative-prompt steering, native LTXVContextWindows for long shots,
+    optional 2x spatial latent upscaling, safe tiled VAE decode for 12-16 GB GPUs, and optional
+    Character Identity LoRAs. SaveVideo is node '42'.
     """
     ctrl_image_ref = ["10", 0] if control_video_is_precomputed else ["11", 0]
-    wf: Dict[str, Any] = {
-        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": LTX23_CKPT}},
-        "2": {
-            "class_type": "LTXAVTextEncoderLoader",
-            "inputs": {"text_encoder": LTX23_TEXT_ENC, "ckpt_name": LTX23_CKPT, "device": "default"},
-        },
-        "3": {"class_type": "LTXVAudioVAELoader", "inputs": {"ckpt_name": LTX23_CKPT}},
+    use_gguf = bool(gguf_unet)
+    vae_ref = ["1v", 0] if use_gguf else ["1", 2]
+    if use_gguf:
+        wf: Dict[str, Any] = {
+            "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": str(gguf_unet)}},
+            "1v": {"class_type": "VAELoader", "inputs": {"vae_name": video_vae_name or LTX23_VIDEO_VAE}},
+            "2": {
+                "class_type": "DualCLIPLoader",
+                "inputs": {
+                    "clip_name1": text_encoder_name or LTX23_TEXT_ENC,
+                    "clip_name2": connectors_name or LTX23_CONNECTORS,
+                    "type": "ltxv",
+                    "device": "default",
+                },
+            },
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": audio_vae_name or LTX23_AUDIO_VAE}},
+        }
+    else:
+        wf = {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": LTX23_CKPT}},
+            "2": {
+                "class_type": "LTXAVTextEncoderLoader",
+                "inputs": {"text_encoder": text_encoder_name or LTX23_TEXT_ENC, "ckpt_name": LTX23_CKPT, "device": "default"},
+            },
+            "3": {"class_type": "LTXVAudioVAELoader", "inputs": {"ckpt_name": LTX23_CKPT}},
+        }
+    wf.update({
         "4": {
             "class_type": "LoraLoaderModelOnly",
             "inputs": {"model": ["1", 0], "lora_name": LTX23_IC_LORA, "strength_model": float(ic_lora_strength)},
@@ -495,7 +685,7 @@ def build_ltx23_iclora_workflow(
         "15": {
             "class_type": "LTXVImgToVideoInplace",
             "inputs": {
-                "vae": ["1", 2],
+                "vae": vae_ref,
                 "image": ["13", 0],
                 "latent": ["14", 0],
                 "strength": float(frame0_s1_strength),
@@ -507,7 +697,7 @@ def build_ltx23_iclora_workflow(
             "inputs": {
                 "positive": ["8", 0],
                 "negative": ["8", 1],
-                "vae": ["1", 2],
+                "vae": vae_ref,
                 "latent": ["15", 0],
                 "image": ctrl_image_ref,
                 "frame_idx": 0,
@@ -524,7 +714,7 @@ def build_ltx23_iclora_workflow(
                 "audio_vae": ["3", 0],
             },
         },
-    }
+    })
     # Native Audio-Driven Lip-Sync: encode the real source clip's vocal track into the LTX-2.3
     # audio latent and lock it (noise_mask=0.0) so cross-attention drives frame-accurate mouth motion!
     if src_audio_rel:
@@ -563,7 +753,7 @@ def build_ltx23_iclora_workflow(
             "inputs": {
                 "positive": [last_guide_id, 0],
                 "negative": [last_guide_id, 1],
-                "vae": ["1", 2],
+                "vae": vae_ref,
                 "latent": [last_guide_id, 2],
                 "image": [prep_id, 0],
                 "frame_idx": fidx_val,
@@ -684,12 +874,12 @@ def build_ltx23_iclora_workflow(
             "30": {"class_type": "LatentUpscaleModelLoader", "inputs": {"model_name": LTX23_UPSCALER}},
             "31": {
                 "class_type": "LTXVLatentUpsampler",
-                "inputs": {"samples": ["26", 2], "upscale_model": ["30", 0], "vae": ["1", 2]},
+                "inputs": {"samples": ["26", 2], "upscale_model": ["30", 0], "vae": vae_ref},
             },
             "32": {
                 "class_type": "LTXVImgToVideoInplace",
                 "inputs": {
-                    "vae": ["1", 2],
+                    "vae": vae_ref,
                     "image": ["13", 0],
                     "latent": ["31", 0],
                     "strength": float(frame0_s2_strength),
@@ -709,7 +899,7 @@ def build_ltx23_iclora_workflow(
                 "inputs": {
                     "positive": s2_pos_ref,
                     "negative": s2_neg_ref,
-                    "vae": ["1", 2],
+                    "vae": vae_ref,
                     "latent": s2_lat_ref,
                     "image": [prep_id, 0],
                     "frame_idx": int(fidx_val),
@@ -768,10 +958,10 @@ def build_ltx23_iclora_workflow(
             "class_type": "VAEDecodeTiled",
             "inputs": {
                 "samples": final_video_latent,
-                "vae": ["1", 2],
-                "tile_size": 768,
+                "vae": vae_ref,
+                "tile_size": 512 if low_vram_tiled_vae else 768,
                 "overlap": 64,
-                "temporal_size": 4096,
+                "temporal_size": 32 if low_vram_tiled_vae else 4096,
                 "temporal_overlap": 8,
             },
         },
@@ -955,10 +1145,41 @@ def build_wan_vace_workflow(
     control_video_is_precomputed: bool = False,
     context_windows: str = "auto",
     normalize_latent_start: bool = False,
+    high_unet: Optional[str] = None,
+    low_unet: Optional[str] = None,
+    use_gguf: bool = False,
+    low_vram_tiled_vae: bool = False,
 ) -> Dict[str, Any]:
-    """Build ComfyUI API workflow for Wan 2.2 Fun VACE 14B. SaveVideo is node '19'."""
+    """Build ComfyUI API workflow for Wan 2.2 Fun VACE 14B (FP8 or GGUF). SaveVideo is node '19'."""
     shift_val = round(max(3.0, min(14.0, float(wan_shift))), 2)
     ctrl_ref = ["4", 0] if control_video_is_precomputed else ["5", 0]
+    eff_hi = high_unet or (WAN_HIGH_GGUF if use_gguf else WAN_HIGH_UNET)
+    eff_lo = low_unet or (WAN_LOW_GGUF if use_gguf else WAN_LOW_UNET)
+    hi_node = (
+        {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": eff_hi}}
+        if use_gguf
+        else {"class_type": "UNETLoader", "inputs": {"unet_name": eff_hi, "weight_dtype": "default"}}
+    )
+    lo_node = (
+        {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": eff_lo}}
+        if use_gguf
+        else {"class_type": "UNETLoader", "inputs": {"unet_name": eff_lo, "weight_dtype": "default"}}
+    )
+    vae_decode_node = (
+        {
+            "class_type": "VAEDecodeTiled",
+            "inputs": {
+                "samples": ["16", 0],
+                "vae": ["6", 0],
+                "tile_size": 512,
+                "overlap": 64,
+                "temporal_size": 64,
+                "temporal_overlap": 8,
+            },
+        }
+        if low_vram_tiled_vae
+        else {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["6", 0]}}
+    )
     graph: Dict[str, Any] = {
         "1": {"class_type": "LoadVideo", "inputs": {"file": input_video_rel}},
         "2": {"class_type": "LoadImage", "inputs": {"image": ref_image_rel}},
@@ -974,8 +1195,8 @@ def build_wan_vace_workflow(
             },
         },
         "6": {"class_type": "VAELoader", "inputs": {"vae_name": WAN_VAE}},
-        "7": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_HIGH_UNET, "weight_dtype": "default"}},
-        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_LOW_UNET, "weight_dtype": "default"}},
+        "7": hi_node,
+        "8": lo_node,
         "9": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["7", 0], "shift": shift_val}},
         "20": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["8", 0], "shift": shift_val}},
         "10": {"class_type": "CLIPLoader", "inputs": {"clip_name": WAN_CLIP, "type": "wan", "device": "default"}},
@@ -1033,7 +1254,7 @@ def build_wan_vace_workflow(
             },
         },
         "16": {"class_type": "TrimVideoLatent", "inputs": {"samples": ["15", 0], "trim_amount": ["13", 3]}},
-        "17": {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["6", 0]}},
+        "17": vae_decode_node,
         "18": {
             "class_type": "CreateVideo",
             "inputs": {"images": ["17", 0], "fps": float(fps), "bit_depth": "auto", "color_space": "sRGB"},

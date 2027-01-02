@@ -41,6 +41,7 @@ export function TopBar() {
   const currentUser = useVideepoStore((s) => s.currentUser)
   const isAdmin = !currentUser || currentUser.role === 'admin'
   const [showFeedbackModal, setShowFeedbackModal] = useState(false)
+  const [visionActionBusy, setVisionActionBusy] = useState(false)
 
   const project = projects.find((p) => p.id === activeProjectId) || null
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued')
@@ -69,6 +70,30 @@ export function TopBar() {
       )
     } catch (err: any) {
       pushToast('error', `VRAM flush failed: ${err.message}`)
+    }
+  }
+
+  const handleVisionPillClick = async () => {
+    const v = health?.vision
+    if (!v || (v.online && !v.sleeping) || v.starting || !isAdmin) {
+      await refreshHealth()
+      return
+    }
+    setVisionActionBusy(true)
+    try {
+      const res = await api.wakeSystemVision()
+      if (res?.health) {
+        useVideepoStore.setState({ health: res.health })
+      }
+      if (res?.health?.vision?.online && !res?.health?.vision?.sleeping) {
+        pushToast('success', `Vision VLM ready (${res.health.vision.model})`)
+      } else {
+        pushToast('info', 'Waking Vision VLM on GPU host (cold start takes ~3–5 min)...')
+      }
+    } catch (err: any) {
+      pushToast('error', `Vision wake failed: ${err?.message || 'GPU agent unreachable'}`)
+    } finally {
+      setVisionActionBusy(false)
     }
   }
 
@@ -120,7 +145,12 @@ export function TopBar() {
               </span>
               <span className="px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-300 border border-violet-500/25 flex items-center gap-1">
                 <Sparkles className="w-3 h-3" />
-                {project.default_image_model === 'flux2_dev' ? 'FLUX.2' : 'Qwen-Edit'} +{' '}
+                {project.default_image_model === 'flux2_dev'
+                  ? 'FLUX.2'
+                  : project.default_image_model === 'flux2_klein_9b'
+                    ? 'FLUX.2 Klein'
+                    : 'Qwen-Edit'}{' '}
+                +{' '}
                 {project.default_video_model === 'ltx23' ? 'LTX-2.3' : 'Wan 2.2'}
               </span>
               {project.stats?.chunk_count > 0 && (
@@ -279,25 +309,47 @@ export function TopBar() {
 
         {health?.vision && (
           <button
-            onClick={refreshHealth}
+            type="button"
+            disabled={visionActionBusy}
+            onClick={handleVisionPillClick}
             title={
-              health.vision.online
-                ? `Vision VLM ready (${health.vision.model}) @ ${health.vision.url}`
-                : `Vision VLM offline (${health.vision.url})`
+              health.vision.starting
+                ? `Vision VLM is starting on GPU host (${health.vision.model}) — click to refresh`
+                : health.vision.online && !health.vision.sleeping
+                  ? `Vision VLM ready (${health.vision.model}) @ ${health.vision.url}`
+                  : isAdmin
+                    ? `Vision VLM ${health.vision.sleeping ? 'parked (0 VRAM)' : 'offline'} — click to wake on GPU host`
+                    : `Vision VLM ${health.vision.sleeping ? 'parked' : 'offline'} (${health.vision.url})`
             }
-            className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border transition-colors cursor-pointer ${
-              health.vision.online
-                ? 'bg-indigo-950/40 border-indigo-500/30 text-indigo-200 hover:bg-indigo-950/60'
-                : 'bg-[#171c2e] border-[#2c3450] text-slate-400'
+            className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border transition-colors cursor-pointer disabled:opacity-60 ${
+              health.vision.starting
+                ? 'bg-amber-950/45 border-amber-500/40 text-amber-200 hover:bg-amber-950/65'
+                : health.vision.online && !health.vision.sleeping
+                  ? 'bg-indigo-950/40 border-indigo-500/30 text-indigo-200 hover:bg-indigo-950/60'
+                  : 'bg-[#171c2e] border-[#2c3450] text-slate-300 hover:border-indigo-400/50 hover:text-indigo-200'
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                health.vision.online ? 'bg-indigo-400 shadow-[0_0_8px_#818cf8]' : 'bg-slate-500'
+                health.vision.starting
+                  ? 'bg-amber-400 animate-pulse'
+                  : health.vision.online && !health.vision.sleeping
+                    ? 'bg-indigo-400 shadow-[0_0_8px_#818cf8]'
+                    : 'bg-slate-500'
               }`}
             />
             <ScanEye className="w-3.5 h-3.5 opacity-80" />
-            <span>{health.vision.online ? health.vision.model : 'Vision Offline'}</span>
+            <span>
+              {visionActionBusy
+                ? 'Waking Vision...'
+                : health.vision.starting
+                  ? 'Vision Starting...'
+                  : health.vision.online && !health.vision.sleeping
+                    ? health.vision.model
+                    : health.vision.sleeping
+                      ? 'Vision Parked · Wake'
+                      : 'Vision Offline · Wake'}
+            </span>
           </button>
         )}
 

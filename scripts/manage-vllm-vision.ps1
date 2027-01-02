@@ -6,13 +6,29 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 $ComposeFile = Join-Path $PSScriptRoot "docker-compose.vision-vllm.yaml"
-$BaseUrl = "http://127.0.0.1:11434"
+$BaseUrl = if ($env:VIDEEPO_VISION_URL) { $env:VIDEEPO_VISION_URL.TrimEnd("/") } else { "http://127.0.0.1:11434" }
+
+# Load optional repo .env so VIDEEPO_VLLM_MODEL_DIR & VIDEEPO_VLLM_COMPILE_CACHE apply automatically
+$DotEnv = Join-Path $RepoRoot ".env"
+if (Test-Path $DotEnv) {
+    foreach ($rawLine in Get-Content -LiteralPath $DotEnv) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith("#") -or -not $line.Contains("=")) { continue }
+        $idx = $line.IndexOf("=")
+        $k = $line.Substring(0, $idx).Trim()
+        $v = $line.Substring($idx + 1).Trim().Trim('"').Trim("'")
+        if ($k -and -not [Environment]::GetEnvironmentVariable($k)) {
+            [Environment]::SetEnvironmentVariable($k, $v, "Process")
+        }
+    }
+}
 
 switch ($Action) {
     "start" {
-        $vllmCache = if ($env:VIDEEPO_VLLM_CACHE_DIR) { $env:VIDEEPO_VLLM_CACHE_DIR } else { Join-Path (Split-Path -Parent $PSScriptRoot) "data\cache\vllm" }
-        New-Item -ItemType Directory -Force -Path (Join-Path $vllmCache "huggingface"), (Join-Path $vllmCache "vllm-compile") | Out-Null
+        $CompileCache = if ($env:VIDEEPO_VLLM_COMPILE_CACHE) { $env:VIDEEPO_VLLM_COMPILE_CACHE } else { Join-Path $RepoRoot "data\cache\vllm-compile" }
+        New-Item -ItemType Directory -Force -Path $CompileCache | Out-Null
         docker compose -f $ComposeFile up -d
         Write-Host "Started videepo-vision-vllm on $BaseUrl (model: qwen3-vl-32b-nvfp4)." -ForegroundColor Green
     }

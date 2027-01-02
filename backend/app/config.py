@@ -4,14 +4,42 @@ import os
 from pathlib import Path
 
 VIDEEPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_dotenv_file(env_path: Path) -> None:
+    """Load simple KEY=VALUE lines from `.env` without overriding explicit process env vars."""
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except Exception:
+        pass
+
+
+_load_dotenv_file(VIDEEPO_ROOT / ".env")
+
 DATA_ROOT = Path(os.environ.get("VIDEEPO_DATA_ROOT", str(VIDEEPO_ROOT / "data"))).resolve()
 DATA_DIR = DATA_ROOT
 DB_PATH = DATA_ROOT / "videepo.db"
 PROJECTS_DIR = DATA_ROOT / "projects"
 MODELS_DIR = Path(os.environ.get("VIDEEPO_MODELS_DIR", str(DATA_ROOT / "models"))).resolve()
+CACHE_ROOT = Path(os.environ.get("VIDEEPO_CACHE_ROOT", str(DATA_ROOT / "cache"))).resolve()
+TOOLS_DIR = Path(os.environ.get("VIDEEPO_TOOLS_DIR", str(DATA_ROOT / "tools"))).resolve()
+TRAINERS_DIR = Path(os.environ.get("VIDEEPO_TRAINERS_DIR", str(DATA_ROOT / "trainers"))).resolve()
+COMFY_ROOT = Path(os.environ.get("VIDEEPO_COMFY_ROOT", str(DATA_ROOT / "comfy"))).resolve()
 VIDEEPO_OFFLINE = os.environ.get("VIDEEPO_OFFLINE", "").strip().lower() in ("1", "true", "yes")
 
-# Cloud / K3s zero-downtime settings (empty defaults preserve 100% local Windows SQLite mode)
+# Cloud / K3s zero-downtime settings (empty defaults preserve 100% local SQLite mode)
 DATABASE_URL = os.environ.get("VIDEEPO_DATABASE_URL", "").strip()
 ENABLE_GPU_WORKER = os.environ.get("VIDEEPO_ENABLE_GPU_WORKER", "1").strip().lower() not in ("0", "false", "no", "off")
 GPU_AGENT_URL = os.environ.get("VIDEEPO_GPU_AGENT_URL", "").strip().rstrip("/")
@@ -24,20 +52,20 @@ FRONTEND_ORIGIN = os.environ.get("VIDEEPO_FRONTEND_ORIGIN", "http://127.0.0.1:51
 
 DEFAULT_COMFY_URL = os.environ.get("VIDEEPO_COMFY_URL", "http://127.0.0.1:8189")
 DEFAULT_COMFY_INPUT_DIR = Path(
-    os.environ.get("VIDEEPO_COMFY_INPUT_DIR", str(DATA_ROOT / "comfy" / "input"))
+    os.environ.get("VIDEEPO_COMFY_INPUT_DIR", str(COMFY_ROOT / "input"))
 )
 DEFAULT_COMFY_OUTPUT_DIR = Path(
-    os.environ.get("VIDEEPO_COMFY_OUTPUT_DIR", str(DATA_ROOT / "comfy" / "output"))
+    os.environ.get("VIDEEPO_COMFY_OUTPUT_DIR", str(COMFY_ROOT / "output"))
 )
 DEFAULT_COMFY_LORAS_DIR = Path(
-    os.environ.get("VIDEEPO_COMFY_LORAS_DIR", str(DATA_ROOT / "comfy" / "loras"))
+    os.environ.get("VIDEEPO_COMFY_LORAS_DIR", str(COMFY_ROOT / "models" / "loras"))
 )
 DEFAULT_LEGACY_IMPORT_WORKDIR = os.environ.get("VIDEEPO_LEGACY_IMPORT_WORKDIR", "").strip()
 
 # Wave 2 defaults (Multi-modal control + Stage D LoRA trainers)
 DEFAULT_CONTROL_MODE = "canny"
-AI_TOOLKIT_DIR = Path(os.environ.get("VIDEEPO_AI_TOOLKIT_DIR", str(DATA_ROOT / "trainers" / "ai-toolkit")))
-MUSUBI_TUNER_DIR = Path(os.environ.get("VIDEEPO_MUSUBI_TUNER_DIR", str(DATA_ROOT / "trainers" / "musubi-tuner")))
+AI_TOOLKIT_DIR = Path(os.environ.get("VIDEEPO_AI_TOOLKIT_DIR", str(TRAINERS_DIR / "ai-toolkit")))
+MUSUBI_TUNER_DIR = Path(os.environ.get("VIDEEPO_MUSUBI_TUNER_DIR", str(TRAINERS_DIR / "musubi-tuner")))
 
 # Pilot 1 / Shared Pinned Linux GPU Docker Worker (Video Depth Anything + future 3DGS pilots)
 WORKER_3D_IMAGE = os.environ.get("VIDEEPO_3D_WORKER_IMAGE", "videepo-3d-worker:latest").strip()

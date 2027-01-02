@@ -89,6 +89,9 @@ class NleStyleShiftRequest(BaseModel):
     replacement_character_form_id: Optional[str] = None
     auto_clean_plate: bool = True
     clean_plate_dilate_px: int = Field(default=16, ge=4, le=48)
+    blocking_mode: Literal["auto", "blender_3d", "motion_guide_2d"] = "auto"
+    occluder_mask_prompt: Optional[str] = None
+    prop_shape: Literal["auto", "wheel", "box", "cylinder"] = "auto"
     mask_source: Literal["base_render", "source_clip", "composite"] = "base_render"
     threshold: float = Field(default=0.40, ge=0.05, le=0.95)
     feather_px: int = Field(default=3, ge=0, le=20)
@@ -1059,6 +1062,9 @@ async def queue_nle_style_shift_layer(project_id: str, body: NleStyleShiftReques
             "replacement_character_form_id": eff_replacement_form_id,
             "auto_clean_plate": bool(body.auto_clean_plate),
             "clean_plate_dilate_px": int(body.clean_plate_dilate_px),
+            "blocking_mode": body.blocking_mode,
+            "occluder_mask_prompt": (body.occluder_mask_prompt or "").strip() or None,
+            "prop_shape": body.prop_shape,
             "mask_source": body.mask_source,
             "threshold": float(body.threshold),
             "feather_px": int(body.feather_px),
@@ -1078,6 +1084,9 @@ async def queue_nle_style_shift_layer(project_id: str, body: NleStyleShiftReques
         "target_mask_prompt": eff_target_mask_prompt,
         "auto_clean_plate": bool(body.auto_clean_plate),
         "clean_plate_dilate_px": int(body.clean_plate_dilate_px),
+        "blocking_mode": body.blocking_mode,
+        "occluder_mask_prompt": (body.occluder_mask_prompt or "").strip() or None,
+        "prop_shape": body.prop_shape,
         "beats": norm_beats,
     }
 

@@ -23,6 +23,7 @@ Thumbs.db
 *.vbs
 .env
 .env.*
+!.env.example
 *.crt
 *.key
 *.pem

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from .. import astra_client, auth, config, db, episode_audit, episode_intake, frontier, hardware_scheduler, importer, media, model_cache, transcriber, workflows
+from .. import astra_client, auth, blender_blocking, config, db, episode_audit, episode_intake, frontier, gpu_agent_client, gpu_bootstrap, hardware_scheduler, importer, media, model_cache, pose_router, transcriber, workflows
 from . import media_stream
 from ..comfy_client import ComfyClient
 from ..vision import VisionClient
@@ -112,19 +112,24 @@ async def get_system_health(
     client = ComfyClient(config.DEFAULT_COMFY_URL)
     comfy_info: Dict[str, Any] = {"online": False, "url": config.DEFAULT_COMFY_URL}
     comfy_nodes: set[str] = set()
+    avail_models: Dict[str, List[str]] = {}
+    sys_info: Dict[str, Any] = {}
     try:
         stats = await client.check_health()
         sys_info = stats.get("system") or {}
         devs = stats.get("devices") or []
         gpu = devs[0] if devs else {}
         comfy_nodes = await client.get_available_nodes()
+        avail_models = await client.get_available_models()
         comfy_info = {
             "online": True,
             "url": config.DEFAULT_COMFY_URL,
             "comfyui_version": sys_info.get("comfyui_version"),
+            "pytorch_version": sys_info.get("pytorch_version"),
             "gpu_name": gpu.get("name"),
             "vram_total_gb": round(float(gpu.get("vram_total", 0)) / (1024**3), 1) if gpu else 0.0,
             "vram_free_gb": round(float(gpu.get("vram_free", 0)) / (1024**3), 1) if gpu else 0.0,
+            "gguf_available": ("UnetLoaderGGUF" in comfy_nodes),
         }
     except Exception as exc:
         comfy_info["error"] = str(exc)
@@ -139,16 +144,89 @@ async def get_system_health(
     hw_cfg = f_cfg.get("hardware") or {}
     det_vram = float(comfy_info.get("vram_total_gb") or 0.0)
     det_gpu_name = comfy_info.get("gpu_name")
+    smi_details = await asyncio.to_thread(hardware_scheduler.probe_local_nvidia_gpu_details_sync)
+    det_compute_cap = smi_details.get("compute_cap")
     if det_vram <= 0.0:
-        smi_name, smi_gb = await asyncio.to_thread(hardware_scheduler.probe_local_nvidia_gpu_sync)
-        det_vram = smi_gb
-        det_gpu_name = det_gpu_name or smi_name
+        det_vram = float(smi_details.get("vram_gb") or 0.0)
+        det_gpu_name = det_gpu_name or smi_details.get("name")
     hw_tier = hardware_scheduler.classify_hardware_tier(
         det_vram,
         gpu_name=det_gpu_name,
+        compute_cap=det_compute_cap,
         tier_override=str(hw_cfg.get("tier_override") or "auto"),
         wave_batching_pref=str(hw_cfg.get("wave_batching") or "auto"),
     )
+    tier_b_models = workflows.resolve_tier_b_model_plan(avail_models) if avail_models else {}
+    low_vram_warnings: List[str] = []
+    if comfy_info.get("online"):
+        argv_list = [str(a) for a in (sys_info.get("argv") or [])]
+        pt_ver = str(sys_info.get("pytorch_version") or "")
+        if hw_tier["tier"] == "tier_b" and not any("--reserve-vram" in a for a in argv_list):
+            low_vram_warnings.append(
+                "ComfyUI is running without --reserve-vram on a Tier B (10-16 GB) GPU; launch with "
+                "'--reserve-vram 2.5 --disable-cuda-malloc' to prevent 22B GGUF video OOM crashes."
+            )
+        if "+cu12" in pt_ver and str(sys_info.get("comfyui_version") or "").startswith("0.5"):
+            low_vram_warnings.append(
+                f"ComfyUI {sys_info.get('comfyui_version')} detected PyTorch {pt_ver} (< cu130); "
+                "comfy_kitchen CUDA/Triton kernels are disabled until upgraded to a cu130 build."
+            )
+        if det_vram > 0.0 and config.VDA_MIN_FREE_VRAM_GB >= det_vram:
+            low_vram_warnings.append(
+                f"VDA_MIN_FREE_VRAM_GB ({config.VDA_MIN_FREE_VRAM_GB:.1f} GB) exceeds detected VRAM ({det_vram:.1f} GB); "
+                "Video Depth Anything will be skipped in favor of CPU Depth Anything V2 ONNX."
+            )
+    comfy_info["tier_b_models"] = tier_b_models
+    comfy_info["low_vram_warnings"] = low_vram_warnings
+
+    h3_nodes = ("MiniMaxH3ReferenceToVideo" in comfy_nodes and "MiniMaxH3AddGuide" in comfy_nodes)
+    h3_vram_ok = det_vram >= 48.0
+    h3_cc_ok = (det_compute_cap is None) or (float(det_compute_cap) >= 10.0)
+    h3_blocked_reason: Optional[str] = None
+    if not h3_nodes:
+        h3_blocked_reason = "MiniMax H3 core nodes not installed in ComfyUI (requires >= 0.37.0)"
+    elif not h3_vram_ok or not h3_cc_ok:
+        cc_txt = f", SM {det_compute_cap:.1f}" if det_compute_cap is not None else ""
+        h3_blocked_reason = f"Requires >=48 GB VRAM + Blackwell NVFP4 SM 10.0+ (detected {det_vram:.1f} GB{cc_txt})"
+
+    eff_default_image_model = config.DEFAULT_IMAGE_MODEL
+    if (
+        hw_tier["tier"] == "tier_b"
+        and (tier_b_models.get("flux2_klein_9b") or {}).get("available")
+    ):
+        eff_default_image_model = "flux2_klein_9b"
+
+    harness_profile = await hardware_scheduler.resolve_environment_harness_profile(
+        comfy_url=config.DEFAULT_COMFY_URL,
+        vision_url=config.DEFAULT_VISION_URL,
+        vision_model=config.DEFAULT_VISION_MODEL,
+        comfy_info=comfy_info,
+        vision_info=vision_info,
+        avail_models=avail_models,
+        comfy_nodes=comfy_nodes,
+        hw_tier=hw_tier,
+    )
+
+    local_blender = await asyncio.to_thread(blender_blocking.probe_local_blender_sync)
+    remote_blender = (
+        await asyncio.to_thread(gpu_agent_client.get_remote_blender_status_sync, force=force)
+        if (not local_blender.get("available") and gpu_agent_client.is_configured())
+        else {"available": False, "configured": gpu_agent_client.is_configured(), "transport": "gpu_agent"}
+    )
+    blender_info = {
+        "available": bool(local_blender.get("available") or remote_blender.get("available")),
+        "transport": "local" if local_blender.get("available") else ("gpu_agent" if remote_blender.get("available") else "none"),
+        "version": local_blender.get("version") or remote_blender.get("version"),
+        "local_available": bool(local_blender.get("available")),
+        "remote_available": bool(remote_blender.get("available")),
+    }
+    pose_layering_caps = pose_router.summarize_pose_and_layer_capabilities(
+        avail_models,
+        comfy_nodes,
+        gpu_vram_gb=det_vram,
+        remote_blender_ready=bool(remote_blender.get("available")),
+    )
+
     payload = {
         "status": "ok",
         "cluster": {
@@ -161,6 +239,7 @@ async def get_system_health(
         },
         "comfyui": comfy_info,
         "hardware_tier": hw_tier,
+        "harness_profile": harness_profile,
         "vram_residency": vram_residency,
         "vision": vision_info,
         "astra": astra_info,
@@ -168,12 +247,16 @@ async def get_system_health(
         "wave1": model_cache.get_wave1_capabilities(),
         "wave2": model_cache.get_wave2_capabilities(comfy_nodes),
         "minimax_h3": {
-            "available": ("MiniMaxH3ReferenceToVideo" in comfy_nodes and "MiniMaxH3AddGuide" in comfy_nodes),
+            "nodes_present": h3_nodes,
+            "available": bool(h3_nodes and h3_vram_ok and h3_cc_ok),
+            "blocked_reason": h3_blocked_reason,
             "fun_controlnet_node": ("MiniMaxH3FunControlNetApply" in comfy_nodes),
         },
+        "blender": blender_info,
+        "pose_layering": pose_layering_caps,
         "models": workflows.MODEL_CATALOG,
         "defaults": {
-            "image_model": config.DEFAULT_IMAGE_MODEL,
+            "image_model": eff_default_image_model,
             "video_model": config.DEFAULT_VIDEO_MODEL,
             "vision_url": config.DEFAULT_VISION_URL,
             "vision_model": config.DEFAULT_VISION_MODEL,
@@ -195,6 +278,68 @@ async def free_system_vram(
     jm = request.app.state.job_manager
     await jm.flush_all_vram(config.DEFAULT_COMFY_URL)
     return await get_system_health(request, force=True, user=user)
+
+
+@router.post("/system/vision/wake")
+async def wake_system_vision(
+    request: Request,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    """Trigger local or remote GPU-agent wake/start for the managed Vision vLLM container."""
+    vc = VisionClient(config.DEFAULT_VISION_URL, config.DEFAULT_VISION_MODEL)
+    action = "noop"
+    cstate = await asyncio.to_thread(vc._docker_container_state)
+    if cstate in ("exited", "created"):
+        import subprocess as _sp
+
+        await asyncio.to_thread(_sp.run, ["docker", "start", config.VLLM_VISION_CONTAINER], capture_output=True, timeout=30)
+        action = "local_docker_start"
+    elif cstate == "running":
+        action = "local_already_running"
+    elif gpu_agent_client.is_configured():
+        r_wake = await asyncio.to_thread(gpu_agent_client.wake_remote_vision_sync, 2.0)
+        if not isinstance(r_wake, dict) or not r_wake.get("ok"):
+            raise HTTPException(status_code=502, detail="Remote GPU agent could not wake Vision vLLM")
+        action = f"gpu_agent:{r_wake.get('action') or 'wake'}"
+    else:
+        woke = await vc.ensure_awake()
+        action = "http_wake" if woke else "unavailable"
+
+    _HEALTH_CACHE["payload"] = None
+    _HEALTH_CACHE["ts"] = 0.0
+    health = await get_system_health(request, force=True, user=user)
+    return {"ok": True, "action": action, "health": health}
+
+
+@router.post("/system/vision/sleep")
+async def sleep_system_vision(
+    request: Request,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    """Sleep or park the managed Vision vLLM container (locally or via GPU Agent) to release GPU VRAM."""
+    vc = VisionClient(config.DEFAULT_VISION_URL, config.DEFAULT_VISION_MODEL)
+    await vc.unload_vram()
+    _HEALTH_CACHE["payload"] = None
+    _HEALTH_CACHE["ts"] = 0.0
+    health = await get_system_health(request, force=True, user=user)
+    return {"ok": True, "health": health}
+
+
+@router.get("/system/doctor")
+async def get_system_doctor(
+    tier_override: Optional[str] = None,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    """Read-only 10-gate GPU & service readiness doctor across Tier S / A / B / C."""
+    f_cfg = frontier.get_frontier_settings()
+    hw_cfg = f_cfg.get("hardware") or {}
+    eff_override = (tier_override or hw_cfg.get("tier_override") or "auto").strip().lower()
+    if eff_override not in ("auto", "tier_s", "tier_a", "tier_b", "tier_c"):
+        eff_override = "auto"
+    return await asyncio.to_thread(
+        gpu_bootstrap.run_doctor_sync,
+        tier_override=eff_override,
+    )
 
 
 @router.get("/projects/{project_id}/audit")

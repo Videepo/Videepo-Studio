@@ -19,6 +19,8 @@ import type {
   Chunk,
   Project,
   StyleShiftBeat,
+  StyleShiftBlockingMode,
+  StyleShiftPropShape,
   StyleShiftScope,
   StyleShiftTransition,
 } from '../../types/videepo'
@@ -48,6 +50,9 @@ export function StyleShiftDrawer({
   const replacementPromptId = `${uid}-rep-prompt`
   const replacementFormSelectId = `${uid}-rep-form`
   const targetMaskId = `${uid}-tgt-mask`
+  const occluderMaskId = `${uid}-occ-mask`
+  const blockingModeId = `${uid}-blocking-mode`
+  const propShapeId = `${uid}-prop-shape`
   const autoCleanPlateId = `${uid}-auto-cp`
   const trackSelectId = `${uid}-track`
   const outputTargetId = `${uid}-output-target`
@@ -56,6 +61,7 @@ export function StyleShiftDrawer({
   const replacementPromptRef = useRef<HTMLInputElement | null>(null)
 
   const characterBible = useVideepoStore((s) => s.characterBible)
+  const health = useVideepoStore((s) => s.health)
   const refreshCharacters = useVideepoStore((s) => s.refreshCharacters)
   const jobs = useVideepoStore((s) => s.jobs)
   const upsertJobs = useVideepoStore((s) => s.upsertJobs)
@@ -84,7 +90,15 @@ export function StyleShiftDrawer({
   const [targetMaskPrompt, setTargetMaskPrompt] = useState('')
   const [autoCleanPlate, setAutoCleanPlate] = useState(true)
   const [cleanPlateDilatePx, setCleanPlateDilatePx] = useState(16)
+  const [blockingMode, setBlockingMode] = useState<StyleShiftBlockingMode>('auto')
+  const [occluderMaskPrompt, setOccluderMaskPrompt] = useState('')
+  const [propShape, setPropShape] = useState<StyleShiftPropShape>('auto')
   const [validationError, setValidationError] = useState<string | null>(null)
+
+  const blenderReady = Boolean(health?.blender?.available)
+  const blenderLabel = blenderReady
+    ? `Blender ${health?.blender?.version || '4.x'} (${health?.blender?.transport === 'gpu_agent' ? 'GPU Agent' : 'Local'})`
+    : 'Not Installed (2D Fallback)'
 
   // Step 2: Style beats
   const [beats, setBeats] = useState<StyleShiftBeat[]>(() => [
@@ -349,6 +363,9 @@ export function StyleShiftDrawer({
         replacement_character_form_id: isReplace ? replacementFormId || null : null,
         auto_clean_plate: isReplace ? autoCleanPlate : true,
         clean_plate_dilate_px: isReplace ? cleanPlateDilatePx : 16,
+        blocking_mode: isReplace ? blockingMode : 'auto',
+        occluder_mask_prompt: isReplace ? occluderMaskPrompt.trim() || null : null,
+        prop_shape: isReplace ? propShape : 'auto',
         mask_source: maskSource,
         threshold,
         feather_px: featherPx,
@@ -644,8 +661,27 @@ export function StyleShiftDrawer({
                         </span>
                       </label>
                       <span className="text-[9.5px] font-mono text-cyan-300/90">
-                        Zero old Canny · Target-side SAM3 alpha
+                        {blockingMode === 'motion_guide_2d'
+                          ? '2D Silhouette-Free Guide'
+                          : `3D IK + Holdout: ${blenderLabel}`}
                       </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor={occluderMaskId} className="block text-[10.5px] font-medium text-slate-300">
+                        Foreground Prop / 3D Z-Holdout Occluder{' '}
+                        <span className="text-[10px] font-normal text-slate-400">
+                          (optional — e.g. &lsquo;wooden ship wheel&rsquo;, &lsquo;bridge console&rsquo;)
+                        </span>
+                      </label>
+                      <input
+                        id={occluderMaskId}
+                        name="occluder_mask_prompt"
+                        value={occluderMaskPrompt}
+                        onChange={(e) => setOccluderMaskPrompt(e.target.value)}
+                        placeholder="Optional foreground prop that passes in front of or is gripped by the new character"
+                        className="w-full px-2.5 py-1.5 rounded bg-[#0c0f18] border border-[#2a3352] text-xs text-white placeholder:text-slate-500"
+                      />
                     </div>
                   </div>
                 )}
@@ -699,6 +735,37 @@ export function StyleShiftDrawer({
                             onChange={(e) => setCleanPlateDilatePx(Number(e.target.value))}
                             className="w-full accent-cyan-400"
                           />
+                        </div>
+                        <div>
+                          <label htmlFor={blockingModeId} className="block text-[9.5px] text-slate-300 mb-0.5">
+                            3D Blocking Engine ({blenderLabel})
+                          </label>
+                          <select
+                            id={blockingModeId}
+                            value={blockingMode}
+                            onChange={(e) => setBlockingMode(e.target.value as StyleShiftBlockingMode)}
+                            className="w-full px-1.5 py-1 rounded bg-[#0c0f18] border border-[#2a3352] text-[10.5px] text-white"
+                          >
+                            <option value="auto">Auto (Blender 3D IK for cast/prop swaps)</option>
+                            <option value="blender_3d">Force Headless Blender 3D IK + Holdout</option>
+                            <option value="motion_guide_2d">2D Silhouette-Free Guide (No 3D rig)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor={propShapeId} className="block text-[9.5px] text-slate-300 mb-0.5">
+                            Foreground Prop 3D Proxy Shape
+                          </label>
+                          <select
+                            id={propShapeId}
+                            value={propShape}
+                            onChange={(e) => setPropShape(e.target.value as StyleShiftPropShape)}
+                            className="w-full px-1.5 py-1 rounded bg-[#0c0f18] border border-[#2a3352] text-[10.5px] text-white"
+                          >
+                            <option value="auto">Auto (Wheel / Box from SAM3 aspect)</option>
+                            <option value="wheel">Spoked Wheel / Helm (Toroidal IK)</option>
+                            <option value="box">Console / Table / Wall Slab</option>
+                            <option value="cylinder">Pillar / Barrel / Pole</option>
+                          </select>
                         </div>
                       </div>
                     )}

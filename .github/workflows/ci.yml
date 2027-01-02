@@ -51,5 +51,5 @@ jobs:
         env:
           PYTHONPATH: "..:."
         run: |
-          python -m pytest tests/test_security_hardening.py tests/test_anchor_sheet_binding.py tests/test_dual_anchor_workflows.py tests/test_minimax_h3.py tests/test_playbook_auditor.py tests/test_pose_router.py tests/test_object_masking.py tests/test_multi_style.py tests/test_style_shift.py -q
+          python -m pytest tests/test_security_hardening.py tests/test_gpu_bootstrap.py tests/test_vision_gpu_agent.py tests/test_blender_blocking.py tests/test_anchor_sheet_binding.py tests/test_dual_anchor_workflows.py tests/test_minimax_h3.py tests/test_playbook_auditor.py tests/test_pose_router.py tests/test_object_masking.py tests/test_multi_style.py tests/test_style_shift.py -q
           python -c "from pathlib import Path; bad = [f for f in ('requirements.txt', 'requirements-k3s.txt') if 'color-matcher' in Path(f).read_text()]; assert not bad, f'Disallowed dependency in {bad}'"

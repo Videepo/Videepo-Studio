@@ -197,3 +197,110 @@ def offload_static_bg_lock_sync(
         tmp.write_bytes(resp.content)
         tmp.replace(dst_mp4)
     return dst_mp4.is_file() and dst_mp4.stat().st_size > 1024
+
+
+_REMOTE_BLENDER_CACHE: Dict[str, Any] = {"ts": 0.0, "status": None}
+_REMOTE_BLENDER_TTL_SEC = 30.0
+
+
+def get_remote_blender_status_sync(timeout: float = 4.0, *, force: bool = False) -> Dict[str, Any]:
+    """Query `videepo-gpu-agent` `/health` for remote Headless Blender readiness (cached 30s)."""
+    url = get_agent_url()
+    if not url:
+        return {"available": False, "configured": False, "transport": "gpu_agent"}
+    now = time.monotonic()
+    if (
+        not force
+        and _REMOTE_BLENDER_CACHE["status"] is not None
+        and (now - _REMOTE_BLENDER_CACHE["ts"]) < _REMOTE_BLENDER_TTL_SEC
+    ):
+        return dict(_REMOTE_BLENDER_CACHE["status"])
+    health = check_agent_health_sync(timeout=timeout)
+    b_info = health.get("blender") if isinstance(health.get("blender"), dict) else {}
+    res = {
+        "available": bool(health.get("online") and b_info.get("available")),
+        "configured": True,
+        "online": bool(health.get("online")),
+        "version": b_info.get("version"),
+        "path": b_info.get("path"),
+        "url": url,
+        "transport": "gpu_agent",
+    }
+    _REMOTE_BLENDER_CACHE["ts"] = now
+    _REMOTE_BLENDER_CACHE["status"] = res
+    return dict(res)
+
+
+def offload_blender_blocking_sync(
+    spec: Dict[str, Any],
+    out_dir: Path,
+    timeout: float = 240.0,
+) -> bool:
+    """
+    Offload Headless Blender Track B 3D IK + Holdout blocking to `videepo-gpu-agent` so K3s pods
+    stay lean and CPU-only while Eevee Next renders on the workstation GPU at ~0.14s/frame.
+    """
+    from . import blender_blocking
+
+    url = get_agent_url()
+    if not url:
+        return False
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(f"{url}/blender/render-blocking", headers=_headers(), json=spec)
+        resp.raise_for_status()
+        blender_blocking.unpack_blocking_zip(resp.content, out_dir)
+    return (out_dir / "render_meta.json").is_file()
+
+
+def get_remote_vision_status_sync(timeout: float = 4.0) -> Optional[Dict[str, Any]]:
+    """Query `videepo-gpu-agent` `/vision/status` for remote managed Vision vLLM container state."""
+    url = get_agent_url()
+    if not url:
+        return None
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(f"{url}/vision/status", headers=_headers())
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict):
+                data["remote_gpu_agent"] = url
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def wake_remote_vision_sync(wait_sec: float = 0.0, timeout: float = 45.0) -> Optional[Dict[str, Any]]:
+    """Ask `videepo-gpu-agent` to wake or start the managed Vision vLLM container on the GPU host."""
+    url = get_agent_url()
+    if not url:
+        return None
+    try:
+        with httpx.Client(timeout=max(timeout, wait_sec + 15.0)) as client:
+            resp = client.post(f"{url}/vision/wake", headers=_headers(), json={"wait_sec": float(wait_sec)})
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict):
+                data["remote_gpu_agent"] = url
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def sleep_remote_vision_sync(timeout: float = 45.0) -> Optional[Dict[str, Any]]:
+    """Ask `videepo-gpu-agent` to sleep/park the managed Vision vLLM container on the GPU host."""
+    url = get_agent_url()
+    if not url:
+        return None
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(f"{url}/vision/sleep", headers=_headers())
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict):
+                data["remote_gpu_agent"] = url
+                return data
+    except Exception:
+        return None
+    return None

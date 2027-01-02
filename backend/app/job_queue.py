@@ -6385,6 +6385,13 @@ class JobManager:
         replacement_form_id = str(payload.get("replacement_character_form_id") or "").strip() or None
         auto_clean_plate = bool(payload.get("auto_clean_plate", True))
         clean_plate_dilate_px = max(4, min(48, int(payload.get("clean_plate_dilate_px") or 16)))
+        blocking_mode = str(payload.get("blocking_mode") or "auto").strip().lower()
+        if blocking_mode not in ("auto", "blender_3d", "motion_guide_2d"):
+            blocking_mode = "auto"
+        occluder_mask_prompt = str(payload.get("occluder_mask_prompt") or "").strip()
+        prop_shape = str(payload.get("prop_shape") or "auto").strip().lower()
+        if prop_shape not in ("auto", "wheel", "box", "cylinder"):
+            prop_shape = "auto"
         mask_source = str(payload.get("mask_source") or "base_render")
         threshold = float(payload.get("threshold") or 0.40)
 
@@ -6757,7 +6764,10 @@ class JobManager:
                     await self.ws_hub.broadcast("chunk_updated", {"project_id": project_id, "chunk_id": chunk_id})
                 step_cur += 1
 
-                # Step 4.4: Render silhouette-free replacement beat(s) over clean plate via loose motion_transfer
+                # Step 4.4: Optional Headless Blender Track B 3D IK + ShaderNodeHoldout Blocking
+                # Hybrid dual-transport: runs local Blender if installed, else offloads to videepo-gpu-agent!
+                from . import blender_blocking, pose_router
+
                 rep_char_name: Optional[str] = None
                 rep_entity_category: Optional[str] = None
                 rep_form_row: Optional[Dict[str, Any]] = None
@@ -6787,6 +6797,99 @@ class JobManager:
                     if (rep_char_name and eff_target_mask_prompt == rep_char_name)
                     else eff_target_mask_prompt
                 )
+
+                local_blender_bin = pose_router.resolve_blender_binary()
+                remote_blender_ok = False
+                if not local_blender_bin and gpu_agent_client.is_configured():
+                    r_st = await asyncio.to_thread(gpu_agent_client.get_remote_blender_status_sync)
+                    remote_blender_ok = bool(r_st.get("available"))
+                blender_available = bool(local_blender_bin or remote_blender_ok)
+
+                _rep_low = f"{replacement_prompt} {rep_char_name or ''}".lower()
+                _looks_humanoid_swap = bool(
+                    replacement_form_id
+                    or any(
+                        tok in _rep_low
+                        for tok in (
+                            "person", "man", "woman", "captain", "pilot", "character",
+                            "human", "soldier", "sailor", "warrior", "robot", "mech", "einar",
+                        )
+                    )
+                )
+                want_blender_track_b = (
+                    blender_available
+                    and blocking_mode != "motion_guide_2d"
+                    and (
+                        blocking_mode == "blender_3d"
+                        or bool(occluder_mask_prompt)
+                        or _looks_humanoid_swap
+                    )
+                )
+
+                prop_occ_mattes: List[Any] = []
+                blender_res: Optional[blender_blocking.BlenderBlockingResult] = None
+                if want_blender_track_b:
+                    try:
+                        if occluder_mask_prompt:
+                            self._mark_job(
+                                job["id"],
+                                progress_current=step_cur,
+                                progress_total=total_steps,
+                                stage_label=f"Replace #{cidx:04d}: SAM3 3D holdout prop '{occluder_mask_prompt[:22]}'...",
+                            )
+                            await self._broadcast_job(job["id"])
+                            await self._ensure_model_loaded(client, "sam3", job["id"], keep_flux_ltx_warm=False)
+                            sam_occ_graph = workflows.build_sam3_video_mask_workflow(
+                                src_video_rel=vid_rel,
+                                mask_prompt=occluder_mask_prompt,
+                                output_prefix=f"videepo_stage/{shift_id}_occ_matte",
+                                fps=fps,
+                                threshold=threshold,
+                                max_objects=6,
+                                detect_interval=1,
+                            )
+                            sam_occ_entry = await client.queue_and_wait(sam_occ_graph, timeout_sec=600)
+                            occ_out9 = (sam_occ_entry.get("outputs") or {}).get("9") or {}
+                            occ_saved = occ_out9.get("images") or occ_out9.get("videos") or []
+                            if occ_saved:
+                                occ_matte_mp4 = tmp_dir / "prop_occ_matte.mp4"
+                                await client.fetch_output_file_async(occ_saved[0], occ_matte_mp4)
+                                prop_occ_mattes = await asyncio.to_thread(
+                                    style_shift.read_video_frames, occ_matte_mp4, target_size=(width, height)
+                                )
+
+                        self._mark_job(
+                            job["id"],
+                            progress_current=step_cur,
+                            progress_total=total_steps,
+                            stage_label=(
+                                f"Replace #{cidx:04d}: Headless Blender 3D IK + Holdout blocking "
+                                f"({'local' if local_blender_bin else 'GPU agent'}, {total_f}f)..."
+                            ),
+                        )
+                        await self._broadcast_job(job["id"])
+                        b_spec = await asyncio.to_thread(
+                            blender_blocking.build_blocking_spec,
+                            width=width,
+                            height=height,
+                            frame_count=total_f,
+                            source_mattes=raw_src_mattes,
+                            occluder_mattes=prop_occ_mattes,
+                            prop_shape=prop_shape,
+                            replacement_prompt=replacement_prompt,
+                            character_description=(rep_form_row.get("target_description") or "") if rep_form_row else "",
+                        )
+                        blender_res = await asyncio.to_thread(
+                            blender_blocking.execute_blocking_sync,
+                            b_spec,
+                            clean_plate_frames,
+                            tmp_dir / "blender_track_b",
+                            blender_bin=local_blender_bin,
+                            allow_remote_gpu_agent=True,
+                        )
+                    except Exception as b_exc:
+                        logger.warning("Headless Blender Track B failed for chunk #%04d; falling back to Track A 2D guide: %s", cidx, b_exc)
+                        blender_res = None
 
                 beat_frames_by_idx: Dict[int, List[Any]] = {}
                 for b_num, (b_idx, beat) in enumerate(alt_beats, start=1):
@@ -6865,7 +6968,13 @@ class JobManager:
                     await self._broadcast_job(job["id"])
 
                     clean_b_png = tmp_dir / f"rep_b{b_idx:02d}_clean_bg.png"
-                    cv2.imwrite(str(clean_b_png), clean_plate_frames[min(b_sf, len(clean_plate_frames) - 1)])
+                    if blender_res is not None and blender_res.composite_frames:
+                        cv2.imwrite(
+                            str(clean_b_png),
+                            blender_res.composite_frames[min(b_sf, len(blender_res.composite_frames) - 1)],
+                        )
+                    else:
+                        cv2.imwrite(str(clean_b_png), clean_plate_frames[min(b_sf, len(clean_plate_frames) - 1)])
                     rep_kf_png = tmp_dir / f"rep_b{b_idx:02d}_anchor.png"
 
                     placement_txt = style_shift.describe_mask_placement(
@@ -6882,14 +6991,24 @@ class JobManager:
                         if rep_sheets
                         else ""
                     )
-                    rep_kf_prompt = (
-                        f"{style_clause}"
-                        f"INSERT REPLACEMENT SUBJECT ONTO CLEAN PLATE: Insert {rep_subject_desc} naturally into "
-                        f"image 1 at {placement_txt}, properly grounded in the scene's perspective, contact shadows, "
-                        f"and ambient lighting.{sheet_ref_clause} Keep all surrounding background scenery from image 1 "
-                        f"unchanged. Render strictly the new replacement's true silhouette and anatomy — NEVER inherit "
-                        f"any silhouette, ears, or shapes from the previously removed '{mask_prompt}'."
-                    )
+                    if blender_res is not None:
+                        rep_kf_prompt = (
+                            f"{style_clause}"
+                            f"PHOTOREAL / TARGET-STYLE IN-SCENE RE-SKIN OF 3D BLOCKING PROXY: Transform the 3D proxy "
+                            f"figure in image 1 into {rep_subject_desc}, preserving the proxy's EXACT standing scale, "
+                            f"3D pose, limb positions, prop hand grip, foreground occlusion, and ground contact shadow."
+                            f"{sheet_ref_clause} Keep all surrounding background scenery and foreground props from image 1 "
+                            f"100% unchanged."
+                        )
+                    else:
+                        rep_kf_prompt = (
+                            f"{style_clause}"
+                            f"INSERT REPLACEMENT SUBJECT ONTO CLEAN PLATE: Insert {rep_subject_desc} naturally into "
+                            f"image 1 at {placement_txt}, properly grounded in the scene's perspective, contact shadows, "
+                            f"and ambient lighting.{sheet_ref_clause} Keep all surrounding background scenery from image 1 "
+                            f"unchanged. Render strictly the new replacement's true silhouette and anatomy — NEVER inherit "
+                            f"any silhouette, ears, or shapes from the previously removed '{mask_prompt}'."
+                        )
                     missing_t = [t for t in rep_triggers if t.lower() not in rep_kf_prompt.lower()]
                     if missing_t:
                         rep_kf_prompt = ", ".join(missing_t) + ", " + rep_kf_prompt
@@ -6953,15 +7072,18 @@ class JobManager:
                     if b_len <= 1:
                         beat_frames_by_idx[b_idx] = [cv2.resize(rep_anchor_bgr, (width, height), interpolation=cv2.INTER_AREA)]
                     else:
-                        beat_clean_slice = clean_plate_frames[b_sf:b_ef]
-                        beat_matte_slice = raw_src_mattes[b_sf:b_ef]
-                        proxy_frames = await asyncio.to_thread(
-                            style_shift.build_silhouette_free_motion_guide,
-                            beat_clean_slice,
-                            rep_anchor_bgr,
-                            beat_matte_slice,
-                            anchor_index=0,
-                        )
+                        if blender_res is not None and blender_res.composite_frames:
+                            proxy_frames = blender_res.composite_frames[b_sf:b_ef]
+                        else:
+                            beat_clean_slice = clean_plate_frames[b_sf:b_ef]
+                            beat_matte_slice = raw_src_mattes[b_sf:b_ef]
+                            proxy_frames = await asyncio.to_thread(
+                                style_shift.build_silhouette_free_motion_guide,
+                                beat_clean_slice,
+                                rep_anchor_bgr,
+                                beat_matte_slice,
+                                anchor_index=0,
+                            )
                         proxy_mp4 = tmp_dir / f"rep_b{b_idx:02d}_proxy_guide.mp4"
                         await asyncio.to_thread(style_shift.write_bgr_frames_to_mp4, proxy_frames, proxy_mp4, fps=fps)
                         pad_mp4 = tmp_dir / f"rep_b{b_idx:02d}_h3_pad.mp4"

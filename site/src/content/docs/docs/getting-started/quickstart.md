@@ -1,6 +1,6 @@
 ---
 title: Quickstart & Installation
-description: Install and launch Videepo Studio locally on Windows or via Docker alongside ComfyUI.
+description: Turnkey tier-aware installation for Windows, Linux, and Split-Host GPU Agents alongside ComfyUI.
 ---
 
 ## Prerequisites
@@ -8,59 +8,67 @@ description: Install and launch Videepo Studio locally on Windows or via Docker 
 - **Python 3.12+**
 - **Node.js 22+** & `npm`
 - **FFmpeg** (`ffmpeg` and `ffprobe` available on your `PATH`)
-- **ComfyUI** running on `http://127.0.0.1:8189` (or set `VIDEEPO_COMFY_URL` to your local/LAN ComfyUI endpoint)
+- **ComfyUI** running on `http://127.0.0.1:8189` (or set `VIDEEPO_COMFY_URL` in `.env`)
 
 ---
 
-## Windows Native Setup (Recommended for Single-Workstation GPUs)
+## Turnkey Tier-Aware Setup (Windows & Linux)
+
+Videepo's setup script automatically detects your GPU VRAM class (**Tier S / A / B / C**), writes a portable `.env` (never clobbering existing secrets), and generates tier-tuned ComfyUI launch flags, Vision VLM helpers, Custom-Node installers, and a model manifest inside `data/generated/`.
+
+### Windows PowerShell
 
 ```powershell
 git clone https://github.com/Videepo/Videepo-Studio.git
-cd videepo
+cd Videepo-Studio
 
-# 1. Create Python virtual environment & install backend dependencies
-python -m venv backend\.venv
-.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+# 1. Auto-detect GPU tier, install venv + frontend, and generate tier scripts
+.\scripts\setup-videepo.ps1
 
-# 2. Install React 19 / Vite frontend packages
-cd frontend
-npm ci
-cd ..
+# Optional flags:
+#   -WithBlender       Download & SHA-256 verify portable Blender 4.3.2 LTS (Track B 3D IK + Holdout)
+#   -DownloadModels    Interactive opt-in downloader for your tier's Hugging Face checkpoints
+#   -Mode gpu-agent    Headless GPU worker setup for split-host / K3s deployments
 
-# 3. Launch Backend (127.0.0.1:8788) + Frontend (127.0.0.1:5178)
+# 2. Launch Backend (127.0.0.1:8788) + Frontend (127.0.0.1:5178)
 .\start-videepo.ps1
 ```
 
-Open **`http://127.0.0.1:5178`** in your browser. If you need custom loopback ports, pass `-BackendPort` and `-FrontendPort`:
+### Linux / macOS
 
-```powershell
-.\start-videepo.ps1 -BackendPort 8798 -FrontendPort 5188
+```bash
+git clone https://github.com/Videepo/Videepo-Studio.git
+cd Videepo-Studio
+
+# 1. Auto-detect GPU tier, install venv + frontend, and generate tier scripts
+./scripts/setup-videepo.sh --with-blender
+
+# 2. Launch Backend (127.0.0.1:8788) + Frontend (127.0.0.1:5178)
+./start-videepo.sh
 ```
+
+Open **`http://127.0.0.1:5178`** in your browser. Open **Studio Settings → 4. GPU Doctor** (or run `python -m app.doctor` from `backend/`) anytime for a 10-gate readiness check with copy-paste fixes.
 
 ---
 
-## Key Environment Variables
+## Key Environment Variables (`.env`)
 
-All paths default portably under `./data/` and can be customized via environment variables:
+All paths default portably under `./data/` and can be customized via `.env` (see `.env.example` in the repo root):
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `VIDEEPO_DATA_ROOT` | `./data` | Root directory for SQLite DB, projects, model caches, and encrypted vault |
+| `VIDEEPO_COMFY_ROOT` | `./data/comfy` | Root ComfyUI directory (`input/`, `output/`, `models/loras/`) |
 | `VIDEEPO_COMFY_URL` | `http://127.0.0.1:8189` | Target ComfyUI HTTP/WebSocket endpoint |
-| `VIDEEPO_COMFY_INPUT_DIR` | `./data/comfy/input` | Shared ComfyUI `input/` folder for zero-copy frame handoff |
-| `VIDEEPO_COMFY_OUTPUT_DIR` | `./data/comfy/output` | Shared ComfyUI `output/` folder |
-| `VIDEEPO_COMFY_LORAS_DIR` | `./data/comfy/loras` | ComfyUI `models/loras/` folder for dynamic LoRA discovery |
-| `VIDEEPO_VISION_URL` | `http://127.0.0.1:11434` | Local `Qwen3-VL` vLLM OpenAI-compatible endpoint |
-| `VIDEEPO_OFFLINE` | `false` | Set `1` / `true` to enforce 100% air-gapped local operation (blocks outbound web/API calls) |
+| `VIDEEPO_TOOLS_DIR` | `./data/tools` | Portable tools directory (including optional Blender 4.3.2 LTS) |
+| `VIDEEPO_VISION_URL` | `http://127.0.0.1:11434` | Local Vision VLM endpoint (Ollama on Tier A/B or vLLM on Tier S) |
+| `VIDEEPO_VISION_MODEL` | `qwen3-vl-32b-nvfp4` | Active Vision Director model (`qwen3-vl:8b` on Tier A/B Ollama) |
+| `VIDEEPO_TIER_OVERRIDE` | `auto` | Optional manual override (`tier_s`, `tier_a`, `tier_b`, `tier_c`) |
+| `VIDEEPO_OFFLINE` | `false` | Set `1` / `true` to enforce 100% air-gapped local operation |
 
 ---
 
-## Optional Local `Qwen3-VL 32B` Vision Director Container
+## Vision Director Backend by Tier
 
-If you have a `24–48 GB+` NVIDIA GPU with Docker Desktop / WSL2 GPU support, you can spin up the lazy-waking local Vision Director container:
-
-```powershell
-.\scripts\manage-vllm-vision.ps1 start
-```
-
-Videepo automatically wakes `videepo-vision-vllm` during analysis or Director Chat turns and parks it back to `0 MB` active VRAM before heavy ComfyUI video diffusion waves.
+- **Tier A / B (10 – 48 GB VRAM):** Install [Ollama](https://ollama.com) and run `ollama pull qwen3-vl:8b`. Videepo automatically passes `keep_alive: 0` between waves so Vision releases 100% of VRAM before ComfyUI renders.
+- **Tier S (64 – 96+ GB VRAM):** Launch the persistent local `Qwen3-VL 32B NVFP4` container (`restart: unless-stopped`, `--gpu-memory-utilization 0.32`) with `.\scripts\manage-vllm-vision.ps1 start` — plus 1-click wake/status directly from the Videepo top bar.

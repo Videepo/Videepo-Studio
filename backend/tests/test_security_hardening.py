@@ -27,6 +27,8 @@ def test_remote_requests_require_auth_and_bearer_token_works(tmp_path: Path, mon
         assert client.get("/api/v1/projects", headers=remote_headers).status_code == 401
         assert client.get("/api/v1/system/settings", headers=remote_headers).status_code == 401
         assert client.patch("/api/v1/system/settings", json={"enabled": True}, headers=remote_headers).status_code == 401
+        assert client.get("/api/v1/system/doctor", headers=remote_headers).status_code == 401
+        assert client.post("/api/v1/system/vision/wake", headers=remote_headers).status_code == 401
         assert client.get("/api/v1/media/source/nonexistent", headers=remote_headers).status_code == 401
 
         # Wrong bearer token still rejected

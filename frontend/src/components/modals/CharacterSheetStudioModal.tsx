@@ -332,6 +332,7 @@ export function CharacterSheetStudioModal() {
       })
       const labelMap: Record<StudioImageModelId, string> = {
         flux2_dev: 'local FLUX.2',
+        flux2_klein_9b: 'local FLUX.2 Klein 9B',
         qwen_edit_2511: 'local Qwen-Edit',
         frontier_nano_banana: 'Frontier Nano Banana',
         frontier_openai_image: 'Frontier OpenAI Image',

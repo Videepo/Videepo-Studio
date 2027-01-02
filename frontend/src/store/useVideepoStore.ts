@@ -81,7 +81,7 @@ interface VideepoState {
   dojoInitialChunkIds: string[]
   dojoInitialStage: 'keyframe' | 'video' | 'both'
   showSettingsModal: boolean
-  settingsInitialTab: 'providers' | 'routing' | 'local' | 'account'
+  settingsInitialTab: 'providers' | 'routing' | 'local' | 'doctor' | 'account'
   showDirectorInboxModal: boolean
   directorInboxInitialTab: 'inbox' | 'series'
   advancedInspectorMode: boolean
@@ -137,7 +137,7 @@ interface VideepoState {
   setSheetStudioFormId: (formId: string | null, styleProfileId?: string | null) => void
   openDojoModal: (opts?: { chunkIds?: string[]; stage?: 'keyframe' | 'video' | 'both' }) => void
   closeDojoModal: () => void
-  setShowSettingsModal: (open: boolean, tab?: 'providers' | 'routing' | 'local' | 'account') => void
+  setShowSettingsModal: (open: boolean, tab?: 'providers' | 'routing' | 'local' | 'doctor' | 'account') => void
   setShowDirectorInboxModal: (open: boolean, tab?: 'inbox' | 'series') => void
   setWorkspaceMode: (mode: 'editor' | 'swimlanes') => void
   setAdvancedInspectorMode: (advanced: boolean) => void
