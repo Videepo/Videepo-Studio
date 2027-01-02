@@ -1,0 +1,101 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: videepo-default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: videepo-postgres-netpol
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: videepo
+      app.kubernetes.io/component: database
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: videepo
+              app.kubernetes.io/component: web
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: videepo-web-netpol
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: videepo
+      app.kubernetes.io/component: web
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow HTTP traffic from Traefik ingress controller pods
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 8788
+  egress:
+    # 1) CoreDNS resolution
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2) In-namespace PostgreSQL StatefulSet
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: videepo
+              app.kubernetes.io/component: database
+      ports:
+        - protocol: TCP
+          port: 5432
+    # 3) Dedicated GPU worker host ONLY (ComfyUI :8189, vLLM Vision :11434, videepo-gpu-agent :8190)
+    #    Replace 192.0.2.10/32 in your overlay with your GPU worker's static LAN IP.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.10/32
+      ports:
+        - protocol: TCP
+          port: 8189
+        - protocol: TCP
+          port: 11434
+        - protocol: TCP
+          port: 8190
+    # 4) External HTTPS for Frontier API providers (explicitly blocking RFC1918 private LAN ranges)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

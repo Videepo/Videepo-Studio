@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a reproducible bug in Videepo Studio
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise summary of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Create a 16fps restyle project...
+        2. Open the NLE Editor tab...
+        3. Click...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, GPU & VRAM, ComfyUI Version
+      placeholder: "Windows 11 · RTX 4090 (24 GB) · ComfyUI 0.3.x · Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Traceback (scrub any private paths or keys)
+      render: shell

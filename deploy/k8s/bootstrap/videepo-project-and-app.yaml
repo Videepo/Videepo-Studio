@@ -1,0 +1,69 @@
+# Reference Argo CD bootstrap manifests:
+#   1) Namespace baseline enforcing PodSecurity `restricted`
+#   2) Least-privilege Argo CD `AppProject` (`videepo`) admitting only required kinds & destination
+#   3) Child `Application` pointing to `deploy/k8s/overlays/example`
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: videepo
+  labels:
+    app.kubernetes.io/name: videepo
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: videepo
+  namespace: argocd
+spec:
+  description: Videepo Studio control plane
+  sourceRepos:
+    - https://github.com/Videepo/Videepo-Studio
+  destinations:
+    - namespace: videepo
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: ""
+      kind: PersistentVolume
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: PersistentVolumeClaim
+    - group: ""
+      kind: Service
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: cert-manager.io
+      kind: Certificate
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: videepo
+  namespace: argocd
+spec:
+  project: videepo
+  source:
+    repoURL: https://github.com/Videepo/Videepo-Studio
+    targetRevision: main
+    path: deploy/k8s/overlays/example
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: videepo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - RespectIgnoreDifferences=true

@@ -1,0 +1,21 @@
+---
+title: Videepo Studio Documentation
+description: Architecture, setup, and directorial workflows for the Videepo Studio AI video-to-video and episodic VFX harness.
+---
+
+Welcome to the **Videepo Studio** documentation. Videepo transforms local ComfyUI diffusion engines and Vision-Language Models into a frame-accurate **3-pane NLE & 6-swimlane production workbench** for video-to-video restyling, character-consistent episodic animation, and multi-layer VFX compositing.
+
+## Core Design Principles
+
+1. **Frame-Exact Clock & Audio Integrity:** Source presentation timestamps (`PTS`), constant frame rate (`CFR`) targets, OTIO master frame ranges, and original audio streams stay under deterministic harness control rather than ad-hoc node timers.
+2. **Series-Wide Identity & Multi-Form Continuity:** Characters, vehicles, and props live in a reusable **Series Character Bible** supporting multiple forms (e.g., primary form, alternate/transformed form, damaged look) and 3-anchor transformation choreography.
+3. **Layered Alpha Compositing Over Whole-Frame Gamble:** Instead of hoping a single diffusion pass preserves every background detail and foreground prop simultaneously, Videepo's **NLE Editor** composites `V1` Source, `G1` Primary Generated takes, and `G2+` transparent WebM-Alpha cutouts extracted via **SAM 3.1** or auto-despill YUV chroma key.
+4. **Local-First Privacy with Optional Cloud Spillover:** Run 100% locally against ComfyUI (`127.0.0.1:8189`) and `Qwen3-VL 32B` (`127.0.0.1:11434`), or selectively escalate complex VLM critiques and chained reference anchors to configured Frontier APIs under strict monthly budget caps.
+
+## Where to Go Next
+
+- **[Quickstart & Installation](/docs/getting-started/quickstart/)** — Get Videepo running locally on Windows or via Docker in 3 minutes.
+- **[Hardware & VRAM Tiers](/docs/getting-started/hardware-tiers/)** — Recommended setups for `16 GB`, `24 GB`, and `32–48 GB+` GPUs.
+- **[NLE Editor & 6 Swimlanes](/docs/workflows/nle-and-swimlanes/)** — Master the dual workspace, split-wipe monitor, and `G2+` alpha tracks.
+- **[Character Bible & Transformations](/docs/workflows/character-bible/)** — Build multi-form character sheets and bidirectional `Wan 2.2 VACE` / `MiniMax H3` bridges.
+- **[AGPL-3.0 & Commercial Licensing](/docs/licensing/)** — Understand free open-source usage and commercial licensing for organizations above `$500k/yr`.

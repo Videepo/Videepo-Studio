@@ -1,0 +1,22 @@
+# Lean CPU control-plane requirements for container / Kubernetes pods (<300 MiB RAM, ~650 MB image).
+# Heavy GPU diffusion / LoRA training / dense OpenCV passes execute on the configured GPU worker (ComfyUI :8189, vLLM :11434, gpu_agent :8190).
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+pydantic>=2.9.0
+httpx>=0.27.0
+websockets>=13.0
+aiofiles>=24.1.0
+scenedetect>=0.6.4
+opencv-python-headless>=4.10.0
+pillow>=10.4.0
+numpy>=1.26.0
+onnxruntime>=1.20.0
+fast-hdbscan>=0.2.0
+scikit-learn>=1.6.0
+scipy>=1.14.0
+faster-whisper>=1.1.0
+huggingface-hub>=0.27.0
+psycopg[binary,pool]>=3.2.0
+pyyaml>=6.0.1
+google-genai>=2.30.1
